@@ -47,12 +47,17 @@ def _compile_list(patterns):
     return out
 
 
-def strip_source_text(text, cfg, deny=None):
-    """Remove only brand/boilerplate and the configured labels from a source block."""
+def strip_source_text(text, cfg, deny=None, structure_prefixes=None):
+    """Remove only brand/boilerplate and the configured labels from a source block.
+
+    structure_prefixes: line-start labels that a text structure parser consumed
+    for this item (for example the "1." of a numbered matching item or a
+    "Scenario:" label). They are removed only at the start of a line."""
     text = text or ''
     lines = []
     line_rx = _compile_list(cfg.get('strip_line_patterns'))
     prefix = re.compile(cfg.get('strip_option_prefix') or r'^[A-H][\.\):]\s*', re.I)
+    extra_prefix = [re.compile(p, re.I) for p in (structure_prefixes or [])]
     for raw in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
         t = raw.strip()
         if not t:
@@ -62,6 +67,8 @@ def strip_source_text(text, cfg, deny=None):
         if any(rx.match(t) for rx in line_rx):
             continue
         t = prefix.sub('', t).strip()
+        for rx in extra_prefix:
+            t = rx.sub('', t, count=1).strip()
         if t:
             lines.append(t)
     body = ' '.join(lines)
@@ -124,7 +131,11 @@ def source_pdf_text(item, cfg, deny=None):
         for k in sorted((item.get('options') or {}), key=lambda x: x.lower()):
             parts.append((item.get('options') or {}).get(k) or '')
         block = '\n'.join(p for p in parts if p)
-    return strip_source_text(block, cfg, deny=deny)
+    extra = item.get('_extra_source')
+    if extra:
+        # shared case-study text printed once in the PDF for several questions
+        block = block + '\n' + extra
+    return strip_source_text(block, cfg, deny=deny, structure_prefixes=item.get('_source_prefixes'))
 
 
 def _plain_rich(value):
@@ -171,7 +182,20 @@ def export_text(question):
     for m in learner.get('media') or []:
         if isinstance(m, dict):
             parts.append(m.get('alt') or '')
+    for b in learner.get('content_blocks') or []:
+        if isinstance(b, dict) and b.get('type') in ('case_study', 'exhibit'):
+            parts.append(_plain_rich(b.get('content')))
     inter = learner.get('interaction') or {}
+    for t in inter.get('ordering') or []:
+        parts.append(_plain_rich(t))
+    for pair in inter.get('matching_pairs') or []:
+        for t in pair or []:
+            parts.append(_plain_rich(t))
+    for t in inter.get('drag_slots') or []:
+        parts.append(_plain_rich(t))
+    for r in inter.get('hotspot_regions') or []:
+        if isinstance(r, dict):
+            parts.append(_plain_rich(r.get('label') or ''))
     matrix = inter.get('matrix') or {}
     for row in matrix.get('rows') or []:
         if isinstance(row, dict):
@@ -290,7 +314,12 @@ def check_image_ocr(ocr_item, cfg):
             norms = []
             for p in passes.values():
                 txt = (p.get('text') if isinstance(p, dict) else '') or ''
-                norms.append(' '.join(tokenize(txt, cfg)))
+                toks = tokenize(txt, cfg)
+                if im.get('scoped'):
+                    # answer-area grids: columns are read in a different order by
+                    # different page modes, so compare the words, not their order
+                    toks = sorted(toks)
+                norms.append(' '.join(toks))
             if len(set(norms)) > 1:
                 disagree.append(im.get('file') or 'image')
     item_agree = (ocr_item or {}).get('agree')
@@ -394,13 +423,72 @@ def interaction_agrees(typ, question, item=None):
                         opts = [o.get('id') if isinstance(o, dict) else str(o) for o in (b.get('options') or [])]
                 if opts and val not in opts:
                     reasons.append('cloze key %s is not an option of blank %s' % (val, bid))
+    elif typ in ('scenario_standalone', 'case_study_group'):
+        n = len(learner.get('choices') or [])
+        if not isinstance(key, list) or len(key) != 1 or not isinstance(key[0], int) or not (0 <= key[0] < n):
+            reasons.append('%s key must be one valid choice index' % typ)
+        if not any(isinstance(b, dict) and b.get('type') == 'case_study' for b in learner.get('content_blocks') or []):
+            reasons.append('%s needs its scenario or case text as a case_study block' % typ)
+    elif typ == 'single_choice_matrix':
+        m = inter.get('matrix') or {}
+        rows = [r.get('id') for r in m.get('rows') or [] if isinstance(r, dict)]
+        cols = [c.get('id') for c in m.get('columns') or [] if isinstance(c, dict)]
+        if not isinstance(key, dict) or set(key) != set(rows) or not rows:
+            reasons.append('matrix key must name every row once')
+        elif any(v not in cols for v in key.values()):
+            reasons.append('matrix key names a column that does not exist')
+    elif typ == 'ordering':
+        items = inter.get('ordering') or []
+        if not isinstance(key, list) or sorted(key) != list(range(len(items))) or len(items) < 2:
+            reasons.append('ordering key must list every item index once')
+    elif typ == 'matching':
+        pairs = inter.get('matching_pairs') or []
+        targets = sorted({str(p[1]) for p in pairs}, key=_natural_key)
+        if not isinstance(key, dict) or set(key) != {str(i) for i in range(len(pairs))}:
+            reasons.append('matching key must name every item once')
+        else:
+            for i, p in enumerate(pairs):
+                t = key.get(str(i))
+                try:
+                    if targets[int(t)] != str(p[1]):
+                        reasons.append('matching key for item %s does not point at its paired target' % i)
+                except (TypeError, ValueError, IndexError):
+                    reasons.append('matching key for item %s is not a target index' % i)
+    elif typ in ('categorization', 'drag_drop') and (inter.get('drag_slots') is not None):
+        items = learner.get('choices') or []
+        slots = inter.get('drag_slots') or []
+        if not isinstance(key, dict) or set(key) != {str(i) for i in range(len(items))} or not items:
+            reasons.append('%s key must place every item' % typ)
+        elif any(not str(v).isdigit() or int(v) >= len(slots) for v in key.values()):
+            reasons.append('%s key names a slot that does not exist' % typ)
     elif typ == 'hotspot_single':
-        if not key:
-            reasons.append('hotspot_single key is empty')
-    elif typ in ('hotspot_multi', 'drag_drop', 'active_screen'):
+        ids = [r.get('id') for r in inter.get('hotspot_regions') or [] if isinstance(r, dict)]
+        if not key or not isinstance(key, str) or key not in ids:
+            reasons.append('hotspot_single key must be one region id')
+    elif typ == 'hotspot_multi':
+        ids = [r.get('id') for r in inter.get('hotspot_regions') or [] if isinstance(r, dict)]
+        if not isinstance(key, list) or len(key) < 2 or any(k not in ids for k in key) or len(set(key)) != len(key):
+            reasons.append('hotspot_multi key must be two or more region ids')
+    elif typ in ('drag_drop', 'active_screen'):
         if not key:
             reasons.append('%s key is empty' % typ)
     return not reasons, reasons
+
+
+def _natural_key(s):
+    parts = re.split(r'(\d+)', (s or '').lower())
+    return [(0, int(p), '') if p.isdigit() else (1, 0, p) for p in parts]
+
+
+def _method_families(cfg):
+    fam = dict((cfg.get('key') or {}).get('method_families') or {})
+    if not fam:
+        try:
+            import answer_area
+            fam = dict(answer_area.METHOD_FAMILY)
+        except Exception:
+            fam = {}
+    return fam
 
 
 def key_certainty(item, typ, question, visual, cfg):
@@ -409,13 +497,21 @@ def key_certainty(item, typ, question, visual, cfg):
     letters = re.findall(r'[A-H]', raw.upper())
     key = (question or {}).get('answer', {}).get('answer_key')
     n_choices = len(((question or {}).get('learner') or {}).get('choices') or [])
-    if typ in ('single_choice', 'true_false', 'image_based_choice', 'multiple_select') and letters and n_choices:
+    struct = item.get('_structure') or {}
+    struct_types = {'ordering': 'ordering', 'matching': 'matching', 'categorization': 'categorization',
+                    'drag_drop': 'drag_drop'}
+    if struct_types.get(struct.get('type')) == typ and struct.get('key') not in (None, [], {}):
+        if key == struct.get('key'):
+            return {'ok': True, 'source': 'text', 'reason': None}
+        return {'ok': False, 'source': 'text_mismatch', 'reason': 'text key does not match the exported key'}
+    if typ in ('single_choice', 'true_false', 'image_based_choice', 'multiple_select',
+               'scenario_standalone', 'case_study_group') and letters and n_choices:
         mapped = []
         for L in letters:
             i = ord(L) - ord('A')
             if 0 <= i < n_choices and i not in mapped:
                 mapped.append(i)
-        if typ in ('single_choice', 'true_false', 'image_based_choice'):
+        if typ in ('single_choice', 'true_false', 'image_based_choice', 'scenario_standalone', 'case_study_group'):
             ok = len(mapped) == 1 and key == mapped
         else:
             ok = bool(mapped) and set(key or []) == set(mapped)
@@ -438,14 +534,25 @@ def key_certainty(item, typ, question, visual, cfg):
         groups.setdefault(sig, []).append(name)
     agreed = None
     agreed_names = []
+    family = _method_families(cfg)
     for sig, names in groups.items():
-        if len(names) >= want:
+        if len({family.get(n, n) for n in names}) >= want:
             agreed = present[names[0]]
             agreed_names = names
             break
+    if agreed is not None and len(groups) > 1:
+        others = sorted(n for n in present if n not in agreed_names)
+        return {
+            'ok': False,
+            'source': 'pixel_conflict',
+            'reason': 'pixel methods conflict (%s agree; %s differ)' % (
+                ', '.join(sorted(agreed_names)), ', '.join(others)),
+        }
     if agreed is not None:
         # exported key must equal the pixel agreement (best-effort compare)
-        if _keys_equivalent(key, agreed, typ):
+        if typ in ('inline_dropdown', 'multi_blank_dropdown') and isinstance(agreed, dict):
+            agreed = _dropdown_text_key_to_ids(agreed, question)
+        if agreed is not None and _keys_equivalent(key, agreed, typ):
             return {'ok': True, 'source': 'pixel:' + '+'.join(sorted(agreed_names)), 'reason': None}
         return {
             'ok': False,
@@ -464,11 +571,32 @@ def key_certainty(item, typ, question, visual, cfg):
     }
 
 
+def _dropdown_text_key_to_ids(text_key, question):
+    """Pixel methods report the marked choice text; the export key uses option ids.
+    A choice text that appears twice in one list cannot be mapped and gives None."""
+    blanks = ((((question or {}).get('learner') or {}).get('interaction') or {}).get('cloze') or {}).get('blanks') or []
+    by_id = {b.get('id'): b for b in blanks if isinstance(b, dict)}
+    out = {}
+    for bid, val in text_key.items():
+        b = by_id.get(bid)
+        if not b:
+            return None
+        hits = [o.get('id') for o in b.get('options') or [] if o.get('text') == val or o.get('id') == val]
+        if len(hits) != 1:
+            return None
+        out[bid] = hits[0]
+    return out
+
+
 def _keys_equivalent(a, b, typ):
     if a == b:
         return True
-    if typ in ('yes_no_matrix', 'inline_dropdown', 'multi_blank_dropdown', 'drag_drop') and isinstance(a, dict) and isinstance(b, dict):
+    if typ in ('yes_no_matrix', 'single_choice_matrix', 'inline_dropdown', 'multi_blank_dropdown', 'drag_drop') and isinstance(a, dict) and isinstance(b, dict):
         return {str(k): str(v) for k, v in a.items()} == {str(k): str(v) for k, v in b.items()}
+    if typ == 'hotspot_single':
+        return str(a) == str(b[0] if isinstance(b, list) and len(b) == 1 else b)
+    if typ in ('ordering',):
+        return [str(x) for x in (a or [])] == [str(x) for x in (b or [])]
     if isinstance(a, list) and isinstance(b, list):
         return [str(x) for x in a] == [str(x) for x in b] or set(map(str, a)) == set(map(str, b))
     return str(a) == str(b)
@@ -496,12 +624,29 @@ def evaluate(item, question, result, ocr_item, visual, cfg, deny=None):
     elif cfg.get('require_certain_key', True):
         reasons.append('answer key is not certain')
 
+    # Answer-area chrome (UI labels, control glyphs, a duplicate answer image) is
+    # removed only when the layout was read; every other word is still checked.
+    scope = None
+    try:
+        import answer_area
+        ocr_item, scope = answer_area.scope_ocr_item(ocr_item, visual)
+    except Exception:
+        scope = None
     # coverage uses union of PDF tokens and high-confidence OCR tokens
     pdf_text = source_pdf_text(item, cfg, deny=deny)
     src = token_set(pdf_text, cfg)
     ocr_cfg = cfg.get('ocr') or {}
     ocr_text = ocr_words_text(ocr_item, min_word=ocr_cfg.get('min_word_confidence'))
     src |= token_set(ocr_text, cfg)
+    cov_images = (ocr_item or {}).get('coverage_images')
+    if cov_images:
+        # an earlier read of the same images: its confident words count as source words too
+        try:
+            import answer_area
+            cov_item, _ = answer_area.scope_ocr_item({'images': cov_images}, visual)
+        except Exception:
+            cov_item = {'images': cov_images}
+        src |= token_set(ocr_words_text(cov_item, min_word=ocr_cfg.get('min_word_confidence')), cfg)
     dest = token_set(export_text(question) if question else '', cfg)
     cov = coverage_report(src, dest)
     cov['pdf_text_normalized'] = pdf_text
@@ -529,6 +674,7 @@ def evaluate(item, question, result, ocr_item, visual, cfg, deny=None):
         'type': typ,
         'key_source': key_info.get('source'),
         'reason': '; '.join(reasons) if reasons else '',
+        'ocr_scope': scope,
     }
 
 
