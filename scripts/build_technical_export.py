@@ -405,6 +405,56 @@ def with_structure(item):
     return item
 
 
+def site_question_key(exam_code, key):
+    """Exam-scoped question key for the site file: <exam code>-<pdf key>."""
+    prefix = re.sub(r'[^A-Za-z0-9._-]+', '-', str(exam_code or '').strip()).strip('-') or 'exam'
+    key = str(key)
+    return key if key.startswith(prefix + '-') else '%s-%s' % (prefix, key)
+
+
+BLANK_MARK = '____'
+
+
+def site_inline_dropdown(q):
+    """Site shape for a one-blank inline_dropdown.
+
+    The site renders inline_dropdown with its single-select dropdown component
+    (learner.choices, response {value: index}) and grades it as one value, so a
+    cloze interaction shows an empty select. The sentence goes into the stem
+    with a blank mark, the blank's options become the choices and the key is
+    the chosen option index.
+    """
+    if q.get('type') != 'inline_dropdown':
+        return q
+    learner = dict(q.get('learner') or {})
+    inter = dict(learner.get('interaction') or {})
+    cz = inter.get('cloze') or {}
+    blanks = cz.get('blanks') or []
+    key = (q.get('answer') or {}).get('answer_key')
+    if len(blanks) != 1 or not isinstance(key, dict) or len(key) != 1:
+        return q
+    blank = blanks[0]
+    ids = [o['id'] for o in blank.get('options') or []]
+    want = key.get(blank['id'])
+    if want not in ids:
+        return q
+    sentence = ''.join(s.get('text') if 'blank' not in s else BLANK_MARK for s in cz.get('segments') or [])
+    sentence = re.sub(r'\s+', ' ', sentence).strip()
+    stem = list(learner.get('stem') or [])
+    if sentence:
+        stem.append({'type': 'paragraph', 'content': [{'text': sentence}]})
+    learner['stem'] = stem
+    learner['choices'] = [[{'type': 'paragraph', 'content': [{'text': o.get('text') or ' '}]}]
+                          for o in blank.get('options') or []]
+    inter.pop('cloze', None)
+    if inter:
+        learner['interaction'] = inter
+    else:
+        learner.pop('interaction', None)
+    answer = dict(q['answer'], answer_key=[ids.index(want)])
+    return dict(q, learner=learner, answer=answer)
+
+
 def _only_reading_reasons(hold):
     """True when every hold reason is about reading words (OCR quality or word
     coverage), never about the type, the layout or the answer key."""
@@ -790,7 +840,11 @@ def main(argv=None):
         fid_rows.append(fid_row)
 
     exam_sec = exam_header(row, exam, len(questions))
-    doc = E.wrap_exam(exam_sec, questions)
+    # The site keeps question_key unique across every exam, so the site file
+    # carries an exam-scoped key (EXAMCODE-q001). Reports keep the PDF key.
+    # inline_dropdown uses the site's single-select dropdown component.
+    doc = E.wrap_exam(exam_sec, [dict(site_inline_dropdown(q), question_key=site_question_key(exam_sec.get('exam_code') or exam, q['question_key']))
+                                 for q in questions])
     os.makedirs(os.path.join(out, 'export'), exist_ok=True)
     dest = os.path.join(out, f'{exam}.site-format.v2.json')
     with open(dest, 'w', encoding='utf-8') as fh:
