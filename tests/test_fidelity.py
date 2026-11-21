@@ -220,6 +220,24 @@ class TestTypeAndKeyCertainty(unittest.TestCase):
         self.assertFalse(ev['ok'])
         self.assertIn('asks for 2', ev['reason'])
 
+    def test_choose_n_holds_single_choice_when_key_count_differs(self):
+        import fidelity
+        cfg = _cfg()
+        stem = 'Which two settings reduce risk? Choose two.'
+        item = dict(stem=stem, options={'a': 'MFA', 'b': 'Shared', 'c': 'Policy'},
+                    answer_raw='A', source_text=stem + '\nA. MFA\nB. Shared\nC. Policy')
+        q = _choice_q(stem, item['options'], [0], typ='single_choice')
+        ev = fidelity.evaluate(item, q, dict(type='single_choice', matched_rules=['single_choice'], held=False),
+                               {}, {}, cfg)
+        self.assertFalse(ev['ok'])
+        self.assertIn('answer_count_mismatch', ev['reason'])
+        self.assertEqual(ev.get('rule_id'), 'answer_count_mismatch')
+        # Matching counts must not hold.
+        q2 = _choice_q(stem, item['options'], [0, 2], typ='multiple_select')
+        ev2 = fidelity.evaluate(item, q2, dict(type='multiple_select', matched_rules=['multiple_select'], held=False),
+                                {}, {}, cfg)
+        self.assertNotIn('answer_count_mismatch', ev2['reason'] or '')
+
     def test_matrix_rows_must_equal_key_rows(self):
         import fidelity
         cfg = _cfg()
