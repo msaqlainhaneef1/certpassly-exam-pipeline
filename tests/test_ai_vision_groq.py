@@ -239,6 +239,60 @@ class GroqProviderTests(unittest.TestCase):
         self.assertEqual(http.calls[0]['n_images'], 2)
         self.assertEqual(len(http.calls), 1)
 
+    def test_max_retries_zero_does_not_retry(self):
+        http = FakeHttp([(429, {'error': {'message': 'rate'}})])
+        with mock.patch('ai_vision_groq.time.sleep', return_value=None):
+            out = G.transcribe_item(
+                self.item, [str(self.img)],
+                {'max_retries': 0}, post=http, budget=G.CallBudget(5), key='k')
+        self.assertEqual(len(http.calls), 1)
+        self.assertIn('HTTP 429', out['skip_reason'])
+
+    def test_http_400_includes_sanitized_message(self):
+        http = FakeHttp([(400, {'error': {'message': 'Too many images provided. This model supports up to 3 images'}})])
+        out = G.transcribe_item(
+            self.item, [str(self.img)],
+            {'max_retries': 2}, post=http, budget=G.CallBudget(5), key='test-key-not-real')
+        self.assertEqual(out['http_status'], 400)
+        self.assertIn('Too many images', out['skip_reason'])
+        self.assertEqual(len(http.calls), 1)
+        self.assertNotIn('test-key-not-real', json.dumps(out))
+
+    def test_more_than_three_images_are_stitched_into_one_call(self):
+        imgs = [self.img]
+        for i in range(3):
+            p = self.dir / ('extra%s.png' % i)
+            _png(p)
+            imgs.append(p)
+        body = {'choices': [{'message': {'content': 'stitched ok'}}]}
+        http = FakeHttp([(200, body)])
+        out = G.transcribe_item(
+            self.item, [str(p) for p in imgs],
+            {'max_retries': 0}, post=http, budget=G.CallBudget(5), key='k')
+        self.assertEqual(out['transcribed_text'], 'stitched ok')
+        self.assertTrue(out['stitched'])
+        self.assertEqual(len(http.calls), 1)
+        self.assertEqual(http.calls[0]['n_images'], 1)
+        self.assertIn('stitched:', out['image_sha256'])
+        self.assertIn('sources:', out['image_sha256'])
+
+
+class CollectImageTests(unittest.TestCase):
+    def test_prefers_page_region_crop_over_source_path(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / 'media' / 'src').mkdir(parents=True)
+        (root / 'media' / 'page-region').mkdir(parents=True)
+        src = root / 'media' / 'src' / 'p-2_1.png'
+        crop = root / 'media' / 'page-region' / 'crop-q003-p2-p-2_1.png'
+        dest = root / 'media' / 'page-region' / 'q003-p-2_1.png'
+        _png(src); _png(crop); _png(dest)
+        item = {'question_key': 'q003', 'question_images': ['p-2_1.png']}
+        paths = AI.collect_item_image_paths(item, str(root), [str(src)])
+        self.assertEqual(paths, [str(crop)])
+
 
 if __name__ == '__main__':
     unittest.main()

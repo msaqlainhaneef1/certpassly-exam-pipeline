@@ -304,6 +304,41 @@ def _as_vision_cfg(cfg):
     return vision_config(cfg)
 
 
+def _page_region_crop(pr_dir, key, base, safe):
+    """Return the 400 dpi crop-* file for this image when it exists."""
+    if not pr_dir or not os.path.isdir(pr_dir):
+        return None
+    suffixes = []
+    for part in (base, safe):
+        if part and part not in suffixes:
+            suffixes.append(part)
+    # Also match when the stored name already includes the question key.
+    if key and base.startswith('%s-' % key):
+        rest = base[len(key) + 1:]
+        if rest and rest not in suffixes:
+            suffixes.append(rest)
+    hits = []
+    try:
+        names = os.listdir(pr_dir)
+    except OSError:
+        return None
+    for name in names:
+        if not name.startswith('crop-') or not name.lower().endswith(('.png', '.jpg', '.jpeg')):
+            continue
+        if key and ('-%s-' % key) not in ('-' + name) and not name.startswith('crop-%s-' % key) and key not in name:
+            # still allow suffix-only matches below
+            pass
+        for suf in suffixes:
+            if name.endswith(suf) or name.endswith('-' + suf):
+                hits.append(name)
+                break
+    if not hits:
+        return None
+    # Prefer a crop that also contains the question key when several match.
+    hits.sort(key=lambda n: (0 if key and key in n else 1, n))
+    return os.path.join(pr_dir, hits[0])
+
+
 def collect_item_image_paths(item, out_dir, ocr_images=None):
     """Prefer 400 dpi page-region crops, then enhance retries, then source images."""
     from ocr_retry import _safe_name
@@ -312,29 +347,53 @@ def collect_item_image_paths(item, out_dir, ocr_images=None):
     names += [fn for fn in ((item or {}).get('answer_images') or []) if fn not in names]
     if ocr_images:
         for im in ocr_images:
-            fn = (im or {}).get('file') if isinstance(im, dict) else im
+            if isinstance(im, dict):
+                fn = im.get('crop') or im.get('file') or im.get('path')
+            else:
+                fn = im
             if fn and fn not in names:
                 names.append(fn)
+    def logical(base, key=key):
+        name = os.path.basename(str(base))
+        prefix = '%s-' % key
+        if key and name.startswith(prefix):
+            return name[len(prefix):]
+        return name
+
     paths = []
     seen = set()
+    seen_logical = set()
+    pr_dir = os.path.join(out_dir, 'media', 'page-region') if out_dir else ''
     for fn in names:
-        base = os.path.basename(str(fn))
+        raw = str(fn)
+        base = os.path.basename(raw)
         safe = _safe_name(base)
+        logi = logical(base)
+        if logi in seen_logical or base in seen_logical:
+            continue
         cands = []
+        crop = _page_region_crop(pr_dir, key, base, safe)
+        if crop:
+            cands.append(crop)
         if out_dir:
             cands.extend([
                 os.path.join(out_dir, 'media', 'page-region', '%s-%s' % (key, safe)),
                 os.path.join(out_dir, 'media', 'page-region', '%s-%s' % (key, base)),
+                os.path.join(out_dir, 'media', 'page-region', base),
                 os.path.join(out_dir, 'media', 'retry', '%s-%s' % (key, safe)),
                 os.path.join(out_dir, 'media', 'retry', '%s-%s' % (key, base)),
                 os.path.join(out_dir, 'media', 'src', base),
             ])
-        if os.path.isabs(str(fn)) or os.path.isfile(str(fn)):
-            cands.append(str(fn))
+        if os.path.isfile(raw):
+            cands.append(raw)
         for cand in cands:
             if cand and os.path.isfile(cand) and cand not in seen:
                 paths.append(cand)
                 seen.add(cand)
+                seen_logical.add(logi)
+                seen_logical.add(base)
+                seen_logical.add(safe)
+                seen_logical.add(logical(os.path.basename(cand)))
                 break
     return paths
 
@@ -352,11 +411,10 @@ def run_provider(item, images, cfg, out_dir=None, budget=None):
     provider = str(vcfg.get('provider') or 'none').strip().lower()
     if provider in ('', 'none', 'off', 'disabled'):
         return None
-    paths = []
-    if images and all(isinstance(x, str) for x in images):
+    # Prefer 400 dpi crops from out_dir even when the caller passed source paths.
+    paths = collect_item_image_paths(item, out_dir, images)
+    if not paths and images and all(isinstance(x, str) for x in images):
         paths = [p for p in images if p and os.path.isfile(p)]
-    if not paths:
-        paths = collect_item_image_paths(item, out_dir, images if images and not all(isinstance(x, str) for x in (images or [])) else None)
     if provider == 'groq':
         import ai_vision_groq as G
         return G.transcribe_item(item, paths, vcfg, budget=budget)

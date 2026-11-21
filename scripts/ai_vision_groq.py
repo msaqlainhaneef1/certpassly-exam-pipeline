@@ -12,6 +12,7 @@ import urllib.request
 DEFAULT_API_URL = 'https://api.groq.com/openai/v1/chat/completions'
 DEFAULT_MODEL = 'qwen/qwen3.8-27b'
 DEFAULT_USER_AGENT = 'certpassly-exam-pipeline/1.3.0'
+MAX_IMAGES_PER_REQUEST = 3
 TRANSCRIBE_PROMPT = (
     'Transcribe every visible character in the image(s) exactly as written. '
     'Include line numbers, punctuation, spacing, symbols, and typographic marks as they appear. '
@@ -66,13 +67,79 @@ def image_to_data_uri(path):
     return 'data:%s;base64,%s' % (mime, base64.b64encode(blob).decode('ascii'))
 
 
+def _as_int(val, default):
+    if val is None or val == '':
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_float(val, default):
+    if val is None or val == '':
+        return default
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def stitch_images(image_paths, dest):
+    """Stack images top to bottom with a short white gap. Returns dest or None."""
+    import cv2
+    import numpy as np
+    loaded = []
+    for path in image_paths or []:
+        if not path or not os.path.isfile(path):
+            continue
+        img = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        if img is None or img.size == 0:
+            continue
+        loaded.append(img)
+    if not loaded:
+        return None
+    if len(loaded) == 1:
+        ok = cv2.imwrite(dest, loaded[0])
+        return dest if ok and os.path.isfile(dest) else None
+    width = max(im.shape[1] for im in loaded)
+    gap = 16
+    parts = []
+    for i, im in enumerate(loaded):
+        if im.shape[1] != width:
+            pad = np.full((im.shape[0], width - im.shape[1], 3), 255, dtype=im.dtype)
+            im = np.hstack([im, pad])
+        parts.append(im)
+        if i < len(loaded) - 1:
+            parts.append(np.full((gap, width, 3), 255, dtype=im.dtype))
+    stacked = np.vstack(parts)
+    os.makedirs(os.path.dirname(dest) or '.', exist_ok=True)
+    ok = cv2.imwrite(dest, stacked)
+    return dest if ok and os.path.isfile(dest) else None
+
+
+def prepare_image_paths(image_paths, max_images=MAX_IMAGES_PER_REQUEST, work_dir=None):
+    """Return a list of at most max_images paths, stitching when needed."""
+    paths = [p for p in (image_paths or []) if p and os.path.isfile(p)]
+    if len(paths) <= max_images:
+        return paths, False
+    dest_dir = work_dir or tempfile_dir()
+    dest = os.path.join(dest_dir, 'groq-stitched.png')
+    stitched = stitch_images(paths, dest)
+    if stitched:
+        return [stitched], True
+    return paths[:max_images], False
+
+
+def tempfile_dir():
+    import tempfile
+    return tempfile.mkdtemp(prefix='certpassly-groq-')
+
+
 def build_payload(image_paths, cfg=None):
     cfg = cfg or {}
     model = cfg.get('model') or DEFAULT_MODEL
-    try:
-        temperature = float(cfg.get('temperature', 0))
-    except (TypeError, ValueError):
-        temperature = 0.0
+    temperature = _as_float(cfg.get('temperature'), 0.0)
     prompt = cfg.get('prompt') or TRANSCRIBE_PROMPT
     content = [{'type': 'text', 'text': prompt}]
     used = []
@@ -162,23 +229,25 @@ def transcribe_item(item, image_paths, cfg=None, post=None, budget=None, key=Non
         out['skip_reason'] = 'AI vision call cap reached'
         out['duration_ms'] = int((time.time() - started) * 1000)
         return out
-    payload, used = build_payload(image_paths, cfg)
+    prepared, stitched = prepare_image_paths(image_paths, MAX_IMAGES_PER_REQUEST)
+    out['stitched'] = bool(stitched)
+    payload, used = build_payload(prepared, cfg)
     if not payload:
         out['skip_reason'] = 'no readable images for Groq'
         out['duration_ms'] = int((time.time() - started) * 1000)
         return out
     from ocr_retry import file_sha256
-    out['image_sha256'] = ' | '.join(
+    used_hash = ' | '.join(
         '%s:%s' % (os.path.basename(p), file_sha256(p) or '') for p in used)
+    if stitched:
+        src_hash = ' | '.join(
+            '%s:%s' % (os.path.basename(p), file_sha256(p) or '') for p in image_paths if p and os.path.isfile(p))
+        out['image_sha256'] = 'stitched:%s; sources: %s' % (used_hash, src_hash)
+    else:
+        out['image_sha256'] = used_hash
     url = cfg.get('api_url') or DEFAULT_API_URL
-    try:
-        timeout = float(cfg.get('timeout_seconds') or 60)
-    except (TypeError, ValueError):
-        timeout = 60.0
-    try:
-        max_retries = int(cfg.get('max_retries') or 2)
-    except (TypeError, ValueError):
-        max_retries = 2
+    timeout = _as_float(cfg.get('timeout_seconds'), 60.0)
+    max_retries = _as_int(cfg.get('max_retries'), 2)
     headers = {
         'Authorization': 'Bearer ' + key,
         'Content-Type': 'application/json',
@@ -211,6 +280,10 @@ def transcribe_item(item, image_paths, cfg=None, post=None, budget=None, key=Non
             return out
         # Retry transient failures only. Do not retry 401/403/400.
         last_error = 'HTTP %s' % status
+        if isinstance(body, dict):
+            err = body.get('error') or {}
+            if isinstance(err, dict) and err.get('message'):
+                last_error = 'HTTP %s: %s' % (status, _redact(str(err.get('message')), key)[:200])
         if status in (401, 403, 400, 404, 413, 422):
             break
         if i + 1 < attempts:
