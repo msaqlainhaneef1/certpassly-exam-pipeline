@@ -302,6 +302,26 @@ class AiVisionAcceptTests(unittest.TestCase):
         self.assertFalse(AI.is_complete_read({'question_key': 'q001', 'transcribed_text': ''}))
         self.assertTrue(AI.is_complete_read({'question_key': 'q001', 'transcribed_text': 'hello'}))
 
+    def test_accept_ignores_later_retry_garbage_when_given_original_ocr(self):
+        import ai_vision as AI
+        item = {
+            'question_key': 'q001',
+            'stem': 'What is two plus two?',
+            'options': {'a': '3', 'b': '4'},
+            'source_text': 'What is two plus two?\nA. 3\nB. 4',
+        }
+        original = {'images': [{'passes': {
+            'psm3': {'words': [{'text': 'publish', 'conf': 96.0}, {'text': 'RTT', 'conf': 93.0}]},
+            'psm6': {'words': [{'text': 'publish', 'conf': 94.0}, {'text': 'RTT', 'conf': 91.0}]},
+        }}]}
+        retry_garbage = {'images': [{'passes': {
+            'psm3': {'words': [{'text': 'niv', 'conf': 96.0}, {'text': 'ction', 'conf': 94.0}]},
+            'psm6': {'words': [{'text': 't', 'conf': 97.0}]},
+        }}]}
+        text = 'publish ONLY the RTT value'
+        self.assertTrue(AI.accept_ai_text(text, original, item, min_conf=90)['ok'])
+        self.assertFalse(AI.accept_ai_text(text, retry_garbage, item, min_conf=90)['ok'])
+
     def test_hook_disabled_returns_none(self):
         import ai_vision as AI
         self.assertIsNone(AI.run_provider({'question_key': 'q001'}, [], {

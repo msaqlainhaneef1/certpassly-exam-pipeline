@@ -473,6 +473,7 @@ def main(argv=None):
         item = split[key]
         vis = visual.get(key)
         ocr_item = ocr_items.get(key) or {}
+        ocr_original = ocr_item
         correction = corrections.get(key)
         owner_applied = False
         if correction:
@@ -554,7 +555,7 @@ def main(argv=None):
                 if read:
                     verdict = AI.accept_ai_text(
                         read.get('transcribed_text') or read.get('text') or '',
-                        ocr_item, item, fid_cfg=fid_cfg, deny=deny,
+                        ocr_original, item, fid_cfg=fid_cfg, deny=deny,
                         min_conf=float((AI.vision_config(ocr_cfg) or {}).get('accept_ocr_word_confidence') or 90),
                     )
                     rec = AI.build_record(item, read, verdict)

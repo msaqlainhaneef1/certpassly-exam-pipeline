@@ -80,7 +80,7 @@ If both scripted retries still hold the item, a committed `review/ai-reads.json`
 
 An AI transcription is accepted only when:
 
-- every OCR word with confidence 90 or above, from both fidelity passes, appears in the AI text in order
+- every OCR word with confidence 90 or above, from both original fidelity passes (not a later failed retry), appears in the AI text in order
 - every PDF text-layer word is still covered (by the AI text plus the already extracted stem and choices)
 - type and key rules pass, and the site v2 schema still accepts the question
 

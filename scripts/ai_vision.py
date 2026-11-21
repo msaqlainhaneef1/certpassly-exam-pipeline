@@ -165,7 +165,11 @@ def is_subsequence(need, have) -> bool:
 
 
 def accept_ai_text(ai_text, ocr_item, item, fid_cfg=None, deny=None, min_conf=90):
-    """Strict acceptance. Does not invent text or lower the fidelity floors."""
+    """Strict acceptance. Does not invent text or lower the fidelity floors.
+
+    High-confidence words are taken from the original dual OCR passes, not from
+    a later failed retry that may have invented tokens.
+    """
     fid_cfg = fid_cfg or {}
     reasons = []
     ai_tokens = fidelity.tokenize(ai_text or '', fid_cfg)
