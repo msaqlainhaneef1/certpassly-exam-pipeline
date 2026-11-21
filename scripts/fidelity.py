@@ -369,10 +369,28 @@ def unique_type_ok(result):
 
 
 def _choose_n(stem):
-    m = re.search(r'\b(?:which|choose|select)\s+(two|three|four|five)\b', stem or '', re.I)
+    """Return N when the stem tells the learner to choose N answers, else None."""
+    m = re.search(
+        r'\b(?:which|choose|select)\s+(two|three|four|five|six|seven|eight|[2-8])\b',
+        stem or '',
+        re.I,
+    )
     if not m:
         return None
-    return {'two': 2, 'three': 3, 'four': 4, 'five': 5}[m.group(1).lower()]
+    token = m.group(1).lower()
+    words = {'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8}
+    return words.get(token, int(token) if token.isdigit() else None)
+
+
+def answer_count_mismatch_reason(stem, key):
+    """If the stem states a choose-N count and the key length differs, return a hold reason."""
+    want = _choose_n(stem)
+    if want is None:
+        return None
+    have = len(key) if isinstance(key, list) else 0
+    if have == want:
+        return None
+    return 'answer_count_mismatch: stem asks for %s choices but the key has %s' % (want, have)
 
 
 def interaction_agrees(typ, question, item=None):
@@ -382,6 +400,10 @@ def interaction_agrees(typ, question, item=None):
     inter = learner.get('interaction') or {}
     key = (q.get('answer') or {}).get('answer_key')
     reasons = []
+    stem_text = _plain_rich(learner.get('stem'))
+    mismatch = answer_count_mismatch_reason(stem_text, key if isinstance(key, list) else [])
+    if mismatch:
+        reasons.append(mismatch)
     if typ in ('single_choice', 'true_false', 'image_based_choice'):
         n = len(learner.get('choices') or [])
         if not isinstance(key, list) or len(key) != 1:
@@ -395,9 +417,6 @@ def interaction_agrees(typ, question, item=None):
         else:
             if any((not isinstance(i, int)) or i < 0 or i >= n for i in key):
                 reasons.append('multiple_select key has an index that is not a valid choice')
-            want = _choose_n(_plain_rich(learner.get('stem')))
-            if want is not None and len(key) != want:
-                reasons.append('stem asks for %s choices but the key has %s' % (want, len(key)))
     elif typ == 'yes_no_matrix':
         rows = ((inter.get('matrix') or {}).get('rows')) or []
         if not isinstance(key, dict):
@@ -709,12 +728,13 @@ def evaluate(item, question, result, ocr_item, visual, cfg, deny=None):
         'ocr_min_word_confidence': img.get('min_word_confidence'),
         'ocr_overall_confidence': img.get('overall_confidence'),
         'ocr_agree': img.get('agree'),
-        'type_rule': (matched[0] if len(matched) == 1 else None),
+        'type_rule': ('answer_count_mismatch' if any(str(r).startswith('answer_count_mismatch') for r in reasons) else (matched[0] if len(matched) == 1 else None)),
         'type_rules': matched,
         'type': typ,
         'key_source': key_info.get('source'),
         'reason': '; '.join(reasons) if reasons else '',
         'ocr_scope': scope,
+        'rule_id': 'answer_count_mismatch' if any(str(r).startswith('answer_count_mismatch') for r in reasons) else None,
     }
 
 

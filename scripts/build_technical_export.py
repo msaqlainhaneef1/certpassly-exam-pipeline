@@ -575,6 +575,8 @@ def export_one(item, visual, ocr_item, exam_code, domain, min_conf, fid_cfg=None
         hold['fidelity'] = gate
         if not gate['ok']:
             hold['reason'] = gate['reason'] or hold['reason']
+            if gate.get('rule_id') == 'answer_count_mismatch' or str(hold.get('reason') or '').startswith('answer_count_mismatch'):
+                hold['rule_id'] = 'answer_count_mismatch'
             if item.get('_structure_hold'):
                 hold['reason'] = item['_structure_hold'] + '; ' + hold['reason']
                 gate['reason'] = hold['reason']
