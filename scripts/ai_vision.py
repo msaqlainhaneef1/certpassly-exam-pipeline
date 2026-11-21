@@ -37,6 +37,10 @@ def vision_config(ocr_cfg=None):
     cfg.setdefault('timeout_seconds', 60)
     cfg.setdefault('max_retries', 2)
     cfg.setdefault('max_calls_per_run', 50)
+    cfg.setdefault('input_tokens_per_minute', 6000)
+    cfg.setdefault('max_rate_limit_wait_seconds', 65)
+    cfg.setdefault('max_rate_limit_waits', 2)
+    cfg.setdefault('tokens_per_image', 1200)
     cfg.setdefault('api_url', 'https://api.groq.com/openai/v1/chat/completions')
     cfg.setdefault('accept_ocr_word_confidence', 90)
     committed = _env_bool('CERTPASSLY_USE_COMMITTED_AI_READS')
@@ -265,6 +269,10 @@ def build_record(item, read, verdict, now=None):
         'groq_call_index': read.get('groq_call_index'),
         'skip_reason': read.get('skip_reason') or '',
         'transcribed_text': read.get('transcribed_text') or read.get('text') or '',
+        'rate_limit_waits': int(read.get('rate_limit_waits') or 0),
+        'pace_waits': int(read.get('pace_waits') or 0),
+        'wait_count': int(read.get('wait_count') or 0),
+        'wait_ms': int(read.get('wait_ms') or 0),
     }
 
 
@@ -287,6 +295,10 @@ def write_report(out_dir, exam, records, groq_calls=None):
         'accepted': accepted,
         'rejected': len(records) - accepted,
         'groq_calls': groq_calls,
+        'rate_limit_waits': sum(int(r.get('rate_limit_waits') or 0) for r in records),
+        'pace_waits': sum(int(r.get('pace_waits') or 0) for r in records),
+        'wait_count': sum(int(r.get('wait_count') or 0) for r in records),
+        'wait_ms': sum(int(r.get('wait_ms') or 0) for r in records),
         'note': 'AI vision provenance. This file is a raw-exam report, not a site v2 field. The API key is never stored here.',
         'items': records,
     }
@@ -398,7 +410,7 @@ def collect_item_image_paths(item, out_dir, ocr_images=None):
     return paths
 
 
-def run_provider(item, images, cfg, out_dir=None, budget=None):
+def run_provider(item, images, cfg, out_dir=None, budget=None, pace=None):
     """Run the configured vision provider. Returns None when disabled.
 
     The default provider is none. Groq is used only when enabled and provider
@@ -417,7 +429,7 @@ def run_provider(item, images, cfg, out_dir=None, budget=None):
         paths = [p for p in images if p and os.path.isfile(p)]
     if provider == 'groq':
         import ai_vision_groq as G
-        return G.transcribe_item(item, paths, vcfg, budget=budget)
+        return G.transcribe_item(item, paths, vcfg, budget=budget, pace=pace)
     hook = vcfg.get('hook_module')
     if not hook:
         return None

@@ -153,6 +153,10 @@
     "max_calls_per_run": 50,
     "api_url": "https://api.groq.com/openai/v1/chat/completions",
     "use_committed_reads": true,
-    "accept_ocr_word_confidence": 90
+    "accept_ocr_word_confidence": 90,
+    "input_tokens_per_minute": 6000,
+    "max_rate_limit_wait_seconds": 65,
+    "max_rate_limit_waits": 2,
+    "tokens_per_image": 1200
   }
 }

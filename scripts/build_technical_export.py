@@ -741,6 +741,10 @@ def main(argv=None):
     ai_by_key = {}
     import ai_vision_groq as G
     ai_budget = G.CallBudget(vision_cfg.get('max_calls_per_run') or 50)
+    ai_pace = G.TokenPace(
+        budget_per_minute=vision_cfg.get('input_tokens_per_minute') or 6000,
+        max_wait_seconds=vision_cfg.get('max_rate_limit_wait_seconds') or 65,
+    )
 
     questions = []
     held = []
@@ -859,7 +863,7 @@ def main(argv=None):
                 if not read:
                     hook = AI.run_provider(
                         item, (ocr_item or {}).get('images') or [], ocr_cfg,
-                        out_dir=out, budget=ai_budget)
+                        out_dir=out, budget=ai_budget, pace=ai_pace)
                     if isinstance(hook, dict):
                         hook = dict(hook)
                         hook.setdefault('question_key', key)

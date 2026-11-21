@@ -277,6 +277,139 @@ class GroqProviderTests(unittest.TestCase):
         self.assertIn('sources:', out['image_sha256'])
 
 
+    def test_429_honors_retry_after_header(self):
+        body = {'choices': [{'message': {'content': 'ok after wait'}}]}
+        http = FakeHttp([
+            (429, {'error': {'message': 'rate'}}, {'Retry-After': '3'}),
+            (200, body),
+        ])
+        slept = []
+        out = G.transcribe_item(
+            self.item, [str(self.img)],
+            {'max_retries': 2, 'input_tokens_per_minute': 100000},
+            post=http, budget=G.CallBudget(5), key='test-key-not-real', sleeper=slept.append)
+        self.assertEqual(out['transcribed_text'], 'ok after wait')
+        self.assertEqual(out['rate_limit_waits'], 1)
+        self.assertEqual(out['wait_count'], 1)
+        self.assertEqual(slept, [3.0])
+        self.assertGreaterEqual(out['wait_ms'], 3000)
+        self.assertNotIn('test-key-not-real', json.dumps(out))
+
+    def test_429_honors_reset_tokens_header(self):
+        body = {'choices': [{'message': {'content': 'ok'}}]}
+        http = FakeHttp([
+            (429, {}, {'x-ratelimit-reset-tokens': '2.5'}),
+            (200, body),
+        ])
+        slept = []
+        out = G.transcribe_item(
+            self.item, [str(self.img)],
+            {'max_retries': 2, 'input_tokens_per_minute': 100000},
+            post=http, budget=G.CallBudget(5), key='k', sleeper=slept.append)
+        self.assertEqual(out['http_status'], 200)
+        self.assertEqual(slept, [2.5])
+        self.assertEqual(out['rate_limit_waits'], 1)
+
+    def test_429_honors_try_again_message(self):
+        body = {'choices': [{'message': {'content': 'ok'}}]}
+        err = {'error': {'message': 'Rate limit reached for model. Limit 7000 TPM used 7000 requested 800. Please try again in 6s. Need 800 more?'}}
+        http = FakeHttp([(429, err), (200, body)])
+        slept = []
+        out = G.transcribe_item(
+            self.item, [str(self.img)],
+            {'max_retries': 2, 'input_tokens_per_minute': 100000},
+            post=http, budget=G.CallBudget(5), key='k', sleeper=slept.append)
+        self.assertEqual(out['http_status'], 200)
+        self.assertEqual(slept, [6.0])
+        self.assertEqual(out['rate_limit_waits'], 1)
+
+    def test_429_wait_is_capped_and_max_two_waits(self):
+        err = {'error': {'message': 'Please try again in 1m10s.'}}
+        http = FakeHttp([(429, err), (429, err), (429, err), (200, {'choices': [{'message': {'content': 'late'}}]})])
+        slept = []
+        out = G.transcribe_item(
+            self.item, [str(self.img)],
+            {'max_retries': 5, 'max_rate_limit_wait_seconds': 65, 'max_rate_limit_waits': 2, 'input_tokens_per_minute': 100000},
+            post=http, budget=G.CallBudget(5), key='k', sleeper=slept.append)
+        self.assertEqual(out['http_status'], 429)
+        self.assertIn('HTTP 429', out['skip_reason'])
+        self.assertEqual(out['rate_limit_waits'], 2)
+        self.assertEqual(slept, [65.0, 65.0])
+        self.assertEqual(len(http.calls), 3)
+        self.assertFalse(out['transcribed_text'])
+
+    def test_itpm_pacer_waits_before_later_calls(self):
+        clock = {'now': 1000.0}
+        slept = []
+
+        def now():
+            return clock['now']
+
+        def sleep(sec):
+            slept.append(sec)
+            clock['now'] += sec
+
+        pace = G.TokenPace(budget_per_minute=1000, max_wait_seconds=65, sleeper=sleep, clock=now)
+        pace.record(900)
+        clock['now'] = 1010.0
+        wait = pace.before_call(200)
+        self.assertAlmostEqual(wait, 50.0)
+        self.assertEqual(slept, [50.0])
+        self.assertEqual(pace.pace_waits, 1)
+        self.assertGreaterEqual(pace.pace_wait_ms, 50000)
+
+        # Shared pacer across two items: first records 900 tokens, second must wait.
+        slept.clear()
+        clock['now'] = 2000.0
+        pace2 = G.TokenPace(budget_per_minute=1000, max_wait_seconds=65, sleeper=sleep, clock=now)
+        body1 = {'choices': [{'message': {'content': 'one'}}], 'usage': {'prompt_tokens': 900}}
+        body2 = {'choices': [{'message': {'content': 'two'}}], 'usage': {'prompt_tokens': 200}}
+        http = FakeHttp([(200, body1), (200, body2)])
+        first = G.transcribe_item(
+            self.item, [str(self.img)],
+            {'max_retries': 0, 'input_tokens_per_minute': 1000},
+            post=http, budget=G.CallBudget(5), key='k', pace=pace2, sleeper=sleep)
+        second = G.transcribe_item(
+            self.item, [str(self.img)],
+            {'max_retries': 0, 'input_tokens_per_minute': 1000},
+            post=http, budget=G.CallBudget(5), key='k', pace=pace2, sleeper=sleep)
+        self.assertEqual(first['transcribed_text'], 'one')
+        self.assertEqual(first['pace_waits'], 0)
+        self.assertEqual(second['transcribed_text'], 'two')
+        self.assertEqual(second['pace_waits'], 1)
+        self.assertEqual(len(slept), 1)
+        self.assertGreater(slept[0], 0)
+        self.assertLessEqual(slept[0], 65)
+
+    def test_report_sums_wait_counts(self):
+        records = [
+            {'question_key': 'q001', 'accepted': True, 'rate_limit_waits': 1, 'pace_waits': 0, 'wait_count': 1, 'wait_ms': 3000, 'transcribed_text': 'a', 'groq_call_index': 1},
+            {'question_key': 'q002', 'accepted': False, 'rate_limit_waits': 0, 'pace_waits': 1, 'wait_count': 1, 'wait_ms': 4000, 'transcribed_text': 'b', 'groq_call_index': 2},
+        ]
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = AI.write_report(tmp.name, 'DEMO', records, groq_calls=2)
+        data = json.loads(Path(path).read_text(encoding='utf-8'))
+        self.assertEqual(data['rate_limit_waits'], 1)
+        self.assertEqual(data['pace_waits'], 1)
+        self.assertEqual(data['wait_count'], 2)
+        self.assertEqual(data['wait_ms'], 7000)
+        self.assertEqual(data['groq_calls'], 2)
+
+    def test_defaults_include_itpm_budget(self):
+        with mock.patch.dict(__import__('os').environ, {}, clear=False):
+            for name in (
+                'CERTPASSLY_AI_VISION_ENABLED', 'CERTPASSLY_AI_VISION_PROVIDER',
+                'CERTPASSLY_AI_VISION_MODEL', 'CERTPASSLY_USE_COMMITTED_AI_READS',
+            ):
+                __import__('os').environ.pop(name, None)
+            cfg = AI.vision_config({'ai_vision': {}})
+        self.assertEqual(cfg['input_tokens_per_minute'], 6000)
+        self.assertEqual(cfg['max_rate_limit_wait_seconds'], 65)
+        self.assertEqual(cfg['max_rate_limit_waits'], 2)
+
+
 class CollectImageTests(unittest.TestCase):
     def test_prefers_page_region_crop_over_source_path(self):
         import tempfile
