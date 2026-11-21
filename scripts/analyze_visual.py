@@ -168,10 +168,16 @@ def read_answer_area(d, L, img_path, media, aimgs, methods, W, H, cfg, stem=''):
             d['columns'] = layout['column_headers']
         d['rows'] = [dict(id=x['id'], text=x['text'], minconf=x['minconf']) for x in layout['rows']]
         for mname, mk in marks.items():
-            key, det = A.grid_key(mk, layout)
-            detail[mname] = det
-            if key:
-                d['key_by_method'][mname] = key
+            key_m, det_m = A.grid_key_multi(mk, layout)
+            key_s, det_s = A.grid_key(mk, layout)
+            if key_m and any(len(v) >= 2 for v in key_m.values()):
+                d['key_by_method'][mname] = key_m
+                detail[mname] = det_m
+            elif key_s:
+                d['key_by_method'][mname] = key_s
+                detail[mname] = det_s
+            else:
+                detail[mname] = det_m or det_s
     elif name == 'dropdown':
         d['blanks'] = [dict(id=b['id'], choices=b['choices'], minconf=b['minconf']) for b in layout['blanks']]
         d['segments'] = layout['segments']
@@ -196,6 +202,8 @@ def read_answer_area(d, L, img_path, media, aimgs, methods, W, H, cfg, stem=''):
     agreed, names = _agreed(d['key_by_method'], int(acfg.get('min_agreeing_methods', 2)))
     d['key'] = agreed if agreed else ({} if name != 'hotspot' else [])
     d['key_methods'] = names if agreed else []
+    if agreed and isinstance(agreed, dict) and any(isinstance(v, list) and len(v) >= 2 for v in agreed.values()):
+        d['multi_cell'] = True
     if name == 'dropdown' and agreed:
         for b in d['blanks']:
             b['selected'] = agreed.get(b['id'])

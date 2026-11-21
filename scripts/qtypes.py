@@ -133,6 +133,15 @@ def _condition(cond, item, visual, marks):
         return False
     if 'visual_has' in cond and not vis.get(cond['visual_has']):
         return False
+    if 'visual_multi_cell' in cond:
+        key = vis.get('key')
+        multi = bool(vis.get('multi_cell'))
+        if isinstance(key, dict) and any(
+            isinstance(v, (list, tuple, set)) and len(v) >= 2 for v in key.values()
+        ):
+            multi = True
+        if bool(cond['visual_multi_cell']) != multi:
+            return False
     if 'option_texts_not_in' in cond:
         vals = _norm_option_texts(item)
         banned = {frozenset(group) for group in cond['option_texts_not_in']}

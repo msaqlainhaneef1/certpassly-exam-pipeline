@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "default_domain": "Unassigned",
   "markers": {
     "yes_no": {
@@ -56,6 +56,34 @@
     "categorize": {
       "patterns": [
         "\\b(categori[sz]e|classify)\\b"
+      ]
+    },
+    "multi_matrix": {
+      "patterns": [
+        "select all (?:services |columns |options )?that apply",
+        "you may select more than one column",
+        "for each .{0,40}select all"
+      ]
+    },
+    "text_cloze": {
+      "patterns": [
+        "type the missing word",
+        "fill in each blank",
+        "fill in the blanks"
+      ]
+    },
+    "short_text": {
+      "patterns": [
+        "type a short answer",
+        "enter the word or phrase",
+        "type your answer in the box"
+      ]
+    },
+    "numeric": {
+      "patterns": [
+        "enter the number",
+        "type the numeric value",
+        "enter a numeric answer"
       ]
     }
   },
@@ -302,9 +330,86 @@
       "none": [
         {
           "marker": "yes_no"
+        },
+        {
+          "visual_multi_cell": true
+        },
+        {
+          "marker": "multi_matrix"
         }
       ],
       "reason": "grid of controls with a header over every column; one column per row"
+    },
+    {
+      "id": "multi_select_matrix",
+      "type": "multi_select_matrix",
+      "all": [
+        {
+          "visual_type": "matrix"
+        },
+        {
+          "visual_rows_min": 1
+        }
+      ],
+      "any": [
+        {
+          "visual_multi_cell": true
+        },
+        {
+          "marker": "multi_matrix"
+        }
+      ],
+      "none": [
+        {
+          "marker": "yes_no"
+        }
+      ],
+      "reason": "grid of controls; a row may have more than one marked column"
+    },
+    {
+      "id": "text_cloze",
+      "type": "text_cloze",
+      "all": [
+        {
+          "structure": "text_cloze"
+        }
+      ],
+      "none": [
+        {
+          "has_options": true
+        }
+      ],
+      "reason": "typed blanks in the stem; each blank has a value from the PDF answer line"
+    },
+    {
+      "id": "short_text",
+      "type": "short_text",
+      "all": [
+        {
+          "structure": "short_text"
+        }
+      ],
+      "none": [
+        {
+          "has_options": true
+        }
+      ],
+      "reason": "short typed answer; accepted values come from the PDF answer line"
+    },
+    {
+      "id": "numeric",
+      "type": "numeric",
+      "all": [
+        {
+          "structure": "numeric"
+        }
+      ],
+      "none": [
+        {
+          "has_options": true
+        }
+      ],
+      "reason": "numeric answer; the value or range comes from the PDF answer line"
     },
     {
       "id": "ordering",
@@ -388,6 +493,10 @@
     "low_ocr_confidence": "OCR confidence {confidence} is below the minimum {minimum}",
     "uncertain_answer_marks": "answer marks in the image were not reliable enough to set a key",
     "missing_tesseract": "a visual item needs OCR but tesseract is not installed",
-    "structure_unreadable": "the text has a {kind} layout but it could not be read exactly: {why}"
+    "structure_unreadable": "the text has a {kind} layout but it could not be read exactly: {why}",
+    "text_cloze_unreadable": "the text has a text_cloze layout but it could not be read exactly: {why}",
+    "short_text_unreadable": "the text has a short_text layout but it could not be read exactly: {why}",
+    "numeric_unreadable": "the text has a numeric layout but it could not be read exactly: {why}",
+    "multi_select_incomplete": "multi-select grid rows were not all marked reliably"
   }
 }
