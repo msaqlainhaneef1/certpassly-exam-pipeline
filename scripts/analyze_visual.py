@@ -86,6 +86,15 @@ def key_dropdown(L, boxes):
     return key, blank_out, other, notes
 
 
+
+def _marks_every_cell(key_m, layout):
+    """True when a method marked every column in every row (not a real key)."""
+    cols = set((layout or {}).get('columns') or [])
+    if not key_m or not cols:
+        return False
+    return all(set(v or []) == cols for v in key_m.values())
+
+
 def _agreed(key_by_method, want=2):
     """Key shared by methods from at least `want` pixel families, and no method disagrees."""
     present = {n: v for n, v in key_by_method.items() if v}
@@ -168,10 +177,20 @@ def read_answer_area(d, L, img_path, media, aimgs, methods, W, H, cfg, stem=''):
             d['columns'] = layout['column_headers']
         d['rows'] = [dict(id=x['id'], text=x['text'], minconf=x['minconf']) for x in layout['rows']]
         for mname, mk in marks.items():
-            key, det = A.grid_key(mk, layout)
-            detail[mname] = det
-            if key:
-                d['key_by_method'][mname] = key
+            key_m, det_m = A.grid_key_multi(mk, layout)
+            key_s, det_s = A.grid_key(mk, layout)
+            # Prefer a single-cell key when that method really has one mark
+            # per row. A multi key is used only when it is selective. A method
+            # that marks every column in every row (often empty-box contours)
+            # does not vote, so it cannot veto methods that already agree.
+            if key_s:
+                d['key_by_method'][mname] = key_s
+                detail[mname] = det_s
+            elif key_m and any(len(v) >= 2 for v in key_m.values()) and not _marks_every_cell(key_m, layout):
+                d['key_by_method'][mname] = key_m
+                detail[mname] = det_m
+            else:
+                detail[mname] = det_m or det_s
     elif name == 'dropdown':
         d['blanks'] = [dict(id=b['id'], choices=b['choices'], minconf=b['minconf']) for b in layout['blanks']]
         d['segments'] = layout['segments']
@@ -196,6 +215,8 @@ def read_answer_area(d, L, img_path, media, aimgs, methods, W, H, cfg, stem=''):
     agreed, names = _agreed(d['key_by_method'], int(acfg.get('min_agreeing_methods', 2)))
     d['key'] = agreed if agreed else ({} if name != 'hotspot' else [])
     d['key_methods'] = names if agreed else []
+    if agreed and isinstance(agreed, dict) and any(isinstance(v, list) and len(v) >= 2 for v in agreed.values()):
+        d['multi_cell'] = True
     if name == 'dropdown' and agreed:
         for b in d['blanks']:
             b['selected'] = agreed.get(b['id'])

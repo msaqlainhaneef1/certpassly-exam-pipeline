@@ -408,7 +408,7 @@ def interaction_agrees(typ, question, item=None):
             row_ids = {r.get('id') if isinstance(r, dict) else str(r) for r in rows}
             if set(key) != row_ids:
                 reasons.append('matrix key rows do not match the interaction rows')
-    elif typ in ('inline_dropdown', 'multi_blank_dropdown', 'cloze'):
+    elif typ in ('inline_dropdown', 'multi_blank_dropdown', 'cloze', 'text_cloze'):
         blanks = ((inter.get('cloze') or {}).get('blanks')) or []
         if not isinstance(key, dict) or not key:
             reasons.append('every cloze blank must have a key')
@@ -437,6 +437,35 @@ def interaction_agrees(typ, question, item=None):
             reasons.append('matrix key must name every row once')
         elif any(v not in cols for v in key.values()):
             reasons.append('matrix key names a column that does not exist')
+    elif typ == 'multi_select_matrix':
+        m = inter.get('matrix') or {}
+        rows = [r.get('id') for r in m.get('rows') or [] if isinstance(r, dict)]
+        cols = [c.get('id') for c in m.get('columns') or [] if isinstance(c, dict)]
+        if not isinstance(key, dict) or set(key) != set(rows) or not rows:
+            reasons.append('multi_select_matrix key must name every row once')
+        else:
+            for rid, val in key.items():
+                vals = val if isinstance(val, list) else [val]
+                if not vals or any(v not in cols for v in vals):
+                    reasons.append('multi_select_matrix key for %s is empty or names a column that does not exist' % rid)
+                    break
+    elif typ == 'short_text':
+        acc = (key or {}).get('accepted') if isinstance(key, dict) else None
+        match = (key or {}).get('match') if isinstance(key, dict) else None
+        if not isinstance(acc, list) or not acc or any(not isinstance(a, str) or not a.strip() for a in acc):
+            reasons.append('short_text key must have a non-empty accepted list')
+        elif match not in ('text', 'expression', 'number', None):
+            reasons.append('short_text match must be text, expression or number')
+    elif typ == 'numeric':
+        if not isinstance(key, dict) or not (('value' in key) or ('range' in key)):
+            reasons.append('numeric key must have a value or a range')
+        else:
+            if 'range' in key:
+                rg = key.get('range')
+                if not isinstance(rg, list) or len(rg) != 2:
+                    reasons.append('numeric range must be a pair of numbers')
+            if 'tolerance_type' in key and key.get('tolerance_type') not in ('absolute', 'relative'):
+                reasons.append('numeric tolerance_type must be absolute or relative')
     elif typ == 'ordering':
         items = inter.get('ordering') or []
         if not isinstance(key, list) or sorted(key) != list(range(len(items))) or len(items) < 2:
@@ -499,7 +528,8 @@ def key_certainty(item, typ, question, visual, cfg):
     n_choices = len(((question or {}).get('learner') or {}).get('choices') or [])
     struct = item.get('_structure') or {}
     struct_types = {'ordering': 'ordering', 'matching': 'matching', 'categorization': 'categorization',
-                    'drag_drop': 'drag_drop'}
+                    'drag_drop': 'drag_drop', 'text_cloze': 'text_cloze', 'short_text': 'short_text',
+                    'numeric': 'numeric'}
     if struct_types.get(struct.get('type')) == typ and struct.get('key') not in (None, [], {}):
         if key == struct.get('key'):
             return {'ok': True, 'source': 'text', 'reason': None}
@@ -591,7 +621,17 @@ def _dropdown_text_key_to_ids(text_key, question):
 def _keys_equivalent(a, b, typ):
     if a == b:
         return True
-    if typ in ('yes_no_matrix', 'single_choice_matrix', 'inline_dropdown', 'multi_blank_dropdown', 'drag_drop') and isinstance(a, dict) and isinstance(b, dict):
+    if typ == 'multi_select_matrix' and isinstance(a, dict) and isinstance(b, dict):
+        if set(map(str, a)) != set(map(str, b)):
+            return False
+        for k, av in a.items():
+            bv = b.get(k, b.get(str(k)))
+            aa = list(av) if isinstance(av, (list, tuple)) else [av]
+            bb = list(bv) if isinstance(bv, (list, tuple)) else [bv]
+            if sorted(map(str, aa)) != sorted(map(str, bb)):
+                return False
+        return True
+    if typ in ('yes_no_matrix', 'single_choice_matrix', 'inline_dropdown', 'multi_blank_dropdown', 'drag_drop', 'text_cloze', 'short_text', 'numeric') and isinstance(a, dict) and isinstance(b, dict):
         return {str(k): str(v) for k, v in a.items()} == {str(k): str(v) for k, v in b.items()}
     if typ == 'hotspot_single':
         return str(a) == str(b[0] if isinstance(b, list) and len(b) == 1 else b)

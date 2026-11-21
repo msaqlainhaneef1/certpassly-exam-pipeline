@@ -137,6 +137,45 @@ def empty_key(typ):
     return {}
 
 
+STAGING_TAG = 'staging_draft_only'
+
+
+def type_is_publishable(typ):
+    """True only when the site registry marks the type publishable."""
+    types, _aliases = qtypes.registry()
+    rec = types.get(typ) if isinstance(types, dict) else None
+    if not isinstance(rec, dict):
+        return False
+    return bool(rec.get('publishable'))
+
+
+def staging_questions(questions):
+    """Question keys that must stay draft (site type is not publishable yet)."""
+    out = []
+    for q in questions or []:
+        typ = q.get('type')
+        tags = q.get('tags') or []
+        if typ and (STAGING_TAG in tags or not type_is_publishable(typ)):
+            out.append({'question_key': q.get('question_key'), 'type': typ, 'publication': 'draft_only'})
+    return out
+
+
+def write_staging_report(out, exam, questions):
+    rows = staging_questions(questions)
+    path = os.path.join(out, 'export', 'staging-types.json')
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    doc = {
+        'exam': exam,
+        'note': 'These types are enabled on the site but not publishable. Import them as drafts only. Do not publish until the site flag is on.',
+        'count': len(rows),
+        'items': rows,
+    }
+    with open(path, 'w', encoding='utf-8') as fh:
+        json.dump(doc, fh, indent=2, ensure_ascii=False)
+        fh.write('\n')
+    return doc
+
+
 def build_learner(typ, item, visual, ocr_item, exam_code):
     struct = item.get('_structure') or {}
     stem_text = item.get('stem') or ' '
@@ -146,6 +185,8 @@ def build_learner(typ, item, visual, ocr_item, exam_code):
         stem_text = struct.get('question') or ' '
     elif typ == 'case_study_group':
         stem_text = struct.get('question') or ' '
+    elif typ == 'text_cloze':
+        stem_text = struct.get('intro') or ' '
     elif typ in ('single_choice_matrix', 'hotspot_single', 'hotspot_multi') and not (item.get('stem') or '').strip():
         stem_text = ' '
     learner = {'stem': E.plain_to_rich(stem_text)}
@@ -158,7 +199,7 @@ def build_learner(typ, item, visual, ocr_item, exam_code):
         learner['choices'] = [E.plain_to_rich(t or ' ') for t in struct.get('items') or []]
     media = media_list(item, exam_code, ocr_item)
     area_img = (visual or {}).get('qimg') if (visual or {}).get('area') else None
-    if area_img and typ in ('yes_no_matrix', 'single_choice_matrix', 'inline_dropdown', 'multi_blank_dropdown'):
+    if area_img and typ in ('yes_no_matrix', 'single_choice_matrix', 'multi_select_matrix', 'inline_dropdown', 'multi_blank_dropdown'):
         # The answer area itself is rebuilt as the interaction; only separate exhibits stay as media.
         media = [m for m in media if not m['url'].endswith('/' + os.path.basename(area_img))]
     if typ in ('image_based_choice', 'active_screen', 'hotspot_single', 'hotspot_multi') or media:
@@ -193,7 +234,7 @@ def build_learner(typ, item, visual, ocr_item, exam_code):
         interaction['matching_pairs'] = [list(p) for p in struct.get('pairs') or []]
     if typ == 'categorization' or (typ == 'drag_drop' and struct.get('type') == 'drag_drop'):
         interaction['drag_slots'] = list(struct.get('slots') or [])
-    if typ == 'single_choice_matrix':
+    if typ in ('single_choice_matrix', 'multi_select_matrix'):
         interaction['matrix'] = {
             'rows': [{'id': r['id'], 'text': E.plain_to_rich(r.get('text') or ' ')} for r in (visual or {}).get('rows') or []],
             'columns': [{'id': c['id'], 'text': c.get('text') or ' '} for c in (visual or {}).get('columns') or []],
@@ -266,6 +307,14 @@ def build_learner(typ, item, visual, ocr_item, exam_code):
         # stash option map for the key
         learner['_dropdown_options'] = {b['id']: b['choices'] for b in content['blanks']}
         learner['_dropdown_selected'] = {b['id']: b.get('selected') for b in content['blanks']}
+    if typ == 'text_cloze':
+        segs = list(struct.get('segments') or [])
+        blanks = list(struct.get('blanks') or [])
+        if not segs or not blanks:
+            return learner, interaction, 'text cloze segments or blanks were not read exactly'
+        if any(b.get('kind') != 'text' for b in blanks):
+            return learner, interaction, 'text cloze blanks must be typed blanks'
+        interaction['cloze'] = {'segments': segs, 'blanks': blanks}
     if typ in ('hotspot_single', 'hotspot_multi', 'active_screen'):
         regions = E.hotspot_regions(visual or {})
         if regions:
@@ -302,6 +351,47 @@ def build_answer_key(typ, item, visual, learner):
         if not key or set(key) != set(rows):
             return key or {}, False
         return key, True
+    if typ == 'multi_select_matrix':
+        key = dict((visual or {}).get('key') or {})
+        rows = [r['id'] for r in (visual or {}).get('rows') or []]
+        cols = {c['id'] for c in (visual or {}).get('columns') or []}
+        out = {}
+        for rid in rows:
+            val = key.get(rid)
+            if isinstance(val, str):
+                val = [val]
+            if not isinstance(val, (list, tuple)) or not val:
+                return key or {}, False
+            vals = [str(v) for v in val]
+            if any(v not in cols for v in vals):
+                return key or {}, False
+            # unique, keep first-seen order
+            seen = set()
+            uniq = []
+            for v in vals:
+                if v not in seen:
+                    seen.add(v)
+                    uniq.append(v)
+            out[rid] = uniq
+        if set(out) != set(rows) or not out:
+            return out, False
+        return out, True
+    if typ in ('text_cloze', 'short_text', 'numeric') and struct.get('type') == typ:
+        key = struct.get('key')
+        if typ == 'text_cloze':
+            blanks = [b['id'] for b in struct.get('blanks') or []]
+            if not isinstance(key, dict) or set(key) != set(blanks) or any(not str(v).strip() for v in key.values()):
+                return key or {}, False
+            return dict(key), True
+        if typ == 'short_text':
+            acc = (key or {}).get('accepted') if isinstance(key, dict) else None
+            if not acc or not all(isinstance(a, str) and a.strip() for a in acc):
+                return key or {}, False
+            return dict(key), True
+        if typ == 'numeric':
+            if not isinstance(key, dict) or not (('value' in key) or ('range' in key)):
+                return key or {}, False
+            return dict(key), True
     if typ in ('single_choice', 'true_false', 'image_based_choice', 'scenario_standalone', 'case_study_group'):
         idx = letter_indexes(raw, len(keys))
         if not idx:
@@ -495,12 +585,15 @@ def export_one(item, visual, ocr_item, exam_code, domain, min_conf, fid_cfg=None
             key, complete = build_answer_key(typ, item, visual, learner)
             learner = strip_private(learner)
             has_owner_key = bool((item.get('answer_raw') or '').strip()) or complete
-            visual_types = ('yes_no_matrix', 'single_choice_matrix', 'inline_dropdown', 'multi_blank_dropdown',
-                            'hotspot_single', 'hotspot_multi', 'drag_drop', 'ordering', 'matching', 'categorization')
+            visual_types = ('yes_no_matrix', 'single_choice_matrix', 'multi_select_matrix', 'inline_dropdown',
+                            'multi_blank_dropdown', 'hotspot_single', 'hotspot_multi', 'drag_drop', 'ordering',
+                            'matching', 'categorization', 'text_cloze', 'short_text', 'numeric')
             if typ in visual_types:
                 has_owner_key = complete
-            if typ in ('yes_no_matrix', 'single_choice_matrix', 'inline_dropdown', 'multi_blank_dropdown') and not complete:
+            if typ in ('yes_no_matrix', 'single_choice_matrix', 'multi_select_matrix', 'inline_dropdown', 'multi_blank_dropdown') and not complete:
                 hold['reason'] = 'answer marks in the image were not reliable enough to set a key'
+            elif typ in ('text_cloze', 'short_text', 'numeric') and not complete:
+                hold['reason'] = 'the %s answer could not be read exactly from the PDF' % typ
             else:
                 status = 'owner_key' if has_owner_key else 'answer_not_found'
                 if not has_owner_key:
@@ -523,6 +616,8 @@ def export_one(item, visual, ocr_item, exam_code, domain, min_conf, fid_cfg=None
                     'learner': learner,
                     'answer': answer,
                 }
+                if typ and not type_is_publishable(typ):
+                    q['tags'] = [STAGING_TAG]
 
     gate = None
     if fid_cfg and fid_cfg.get('enabled', True):
@@ -891,6 +986,7 @@ def main(argv=None):
     with open(os.path.join(out, 'questions.json'), 'w', encoding='utf-8') as fh:
         json.dump(bank, fh, indent=2, ensure_ascii=False)
         fh.write('\n')
+    write_staging_report(out, exam, questions)
     if fid_cfg and fid_cfg.get('enabled', True):
         fidelity.write_reports(out, exam, fid_rows)
     if retry_logs:

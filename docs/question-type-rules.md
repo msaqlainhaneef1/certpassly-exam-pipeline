@@ -21,9 +21,13 @@ The fidelity gate exports a question only when exactly one rule matches, and whe
 
 ## Common conditions
 
-Examples: `has_options`, `option_count` / `option_count_min` / `option_count_max`, `option_texts_in` / `option_texts_not_in`, `marker` / `markers_any` / `markers_all`, `not_marker` / `not_markers_any`, `has_question_image`, `answer_letter_count` / `_min` / `_max`, `visual_rows_min`, `visual_blanks` / `visual_blanks_min`, `visual_type`, `visual_has`, `visual_regions_min`, `answer_region_count_min`.
+Examples: `has_options`, `option_count` / `option_count_min` / `option_count_max`, `option_texts_in` / `option_texts_not_in`, `marker` / `markers_any` / `markers_all`, `not_marker` / `not_markers_any`, `has_question_image`, `answer_letter_count` / `_min` / `_max`, `visual_rows_min`, `visual_blanks` / `visual_blanks_min`, `visual_type`, `visual_has`, `visual_multi_cell`, `visual_regions_min`, `answer_region_count_min`, `structure`.
 
-Markers (yes_no, dropdown, multi, exhibit, hotspot, dragdrop) are patterns in the same file, applied to the stem.
+Markers (yes_no, dropdown, multi, exhibit, hotspot, dragdrop, multi_matrix, text_cloze, short_text, numeric) are patterns in the same file, applied to the stem.
+
+## Staging types (draft only)
+
+`multi_select_matrix`, `text_cloze`, `short_text` and `numeric` are enabled in the site registry but not publishable yet. The export still builds them when the PDF is exact, tags each one `staging_draft_only`, and writes `export/staging-types.json`. Promotion and import must keep them as drafts until the site turns the publishable flag on. `SITE_FORMAT_EXAM_V2` also defaults to off, so a v2 exam file of these types is stored as a draft. The answer key for numeric and short_text uses the object form in `$defs.exact_key` (the schema's `answer.answer_key` is untyped, so the object is allowed).
 
 ## How to add a rule
 
