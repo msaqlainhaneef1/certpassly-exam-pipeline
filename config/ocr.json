@@ -98,6 +98,22 @@
     "brightness": 0,
     "binarize": false,
     "prefer_pdf_raster": true,
-    "pdf_enhance_scale": 1
+    "pdf_enhance_scale": 1,
+    "page_region": {
+      "enabled": true,
+      "dpi": 400,
+      "padding_px": 12,
+      "grayscale": true,
+      "sharpen": true,
+      "contrast": 1.5,
+      "clahe": true,
+      "binarize": false,
+      "enhance_scale": 1
+    }
+  },
+  "ai_vision": {
+    "enabled": false,
+    "provider": "none",
+    "accept_ocr_word_confidence": 90
   }
 }

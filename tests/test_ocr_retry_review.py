@@ -240,5 +240,74 @@ class ExportRetryHookTests(unittest.TestCase):
             self.assertEqual(cannot, [])
 
 
+
+
+class PageRegionTests(unittest.TestCase):
+    def test_xml_box_maps_to_raster_pixels(self):
+        box = {'left': 100, 'top': 50, 'width': 200, 'height': 80,
+               'page_width': 1000, 'page_height': 2000}
+        # raster twice the xml size, padding 10
+        rect = ocr_retry.xml_box_to_pixels(box, 2000, 4000, padding=10)
+        self.assertEqual(rect, (190, 90, 610, 270))
+
+    def test_parse_pdftohtml_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            xml = Path(tmp) / 'raw.xml'
+            xml.write_text(
+                '<?xml version="1.0"?><pdf2xml>'
+                '<page number="2" position="absolute" top="0" left="0" height="1188" width="918">'
+                '<image top="739" left="92" width="250" height="293" src="/tmp/media/src/p-2_1.png"/>'
+                '</page></pdf2xml>',
+                encoding='utf-8',
+            )
+            boxes = ocr_retry.parse_pdftohtml_images(str(xml))
+            self.assertEqual(boxes['p-2_1.png']['page'], 2)
+            self.assertEqual(boxes['p-2_1.png']['left'], 92)
+            self.assertEqual(boxes['p-2_1.png']['page_width'], 918)
+
+
+class AiVisionAcceptTests(unittest.TestCase):
+    def test_requires_high_conf_words_in_order_and_covers_pdf(self):
+        import ai_vision as AI
+        item = {
+            'question_key': 'q001',
+            'stem': 'What is two plus two?',
+            'options': {'a': '3', 'b': '4'},
+            'source_text': 'What is two plus two?\nA. 3\nB. 4',
+        }
+        ocr_item = {'images': [{'passes': {
+            'psm3': {'words': [
+                {'text': 'publish', 'conf': 96.0},
+                {'text': 'output', 'conf': 40.0},
+                {'text': 'RTT', 'conf': 93.0},
+            ]},
+            'psm6': {'words': [
+                {'text': 'publish', 'conf': 94.0},
+                {'text': 'RTT', 'conf': 91.0},
+            ]},
+        }}]}
+        good = 'publish ONLY the RTT value'
+        verdict = AI.accept_ai_text(good, ocr_item, item, min_conf=90)
+        self.assertTrue(verdict['ok'], verdict)
+        # high-conf word order broken
+        bad_order = 'RTT then later publish'
+        verdict = AI.accept_ai_text(bad_order, ocr_item, item, min_conf=90)
+        self.assertFalse(verdict['ok'])
+        # empty AI text
+        verdict = AI.accept_ai_text('', ocr_item, item, min_conf=90)
+        self.assertFalse(verdict['ok'])
+
+    def test_incomplete_reads_are_ignored(self):
+        import ai_vision as AI
+        self.assertFalse(AI.is_complete_read({'question_key': 'q001', 'transcribed_text': ''}))
+        self.assertTrue(AI.is_complete_read({'question_key': 'q001', 'transcribed_text': 'hello'}))
+
+    def test_hook_disabled_returns_none(self):
+        import ai_vision as AI
+        self.assertIsNone(AI.run_provider({'question_key': 'q001'}, [], {
+            'enabled': False, 'provider': 'none',
+        }))
+
+
 if __name__ == '__main__':
     unittest.main()

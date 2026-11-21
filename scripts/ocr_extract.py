@@ -134,7 +134,8 @@ def ocr_image(media, fname, cfg, role):
         rec['passes'][pid] = dict(text=result['text'], mean_confidence=result['mean_confidence'],
                                   min_confidence=result['min_confidence'],
                                   psm=result['psm'], preprocess=result['preprocess'],
-                                  word_count=len(result['words']))
+                                  word_count=len(result['words']),
+                                  words=result['words'])
         norms.append(_norm_ocr_text(result['text']))
         if primary is None:
             primary = result

@@ -14,6 +14,7 @@ and catalog.csv. Writes:
   export/ocr-retry.json
   export/review-sheet.json, .md, .html
   export/owner-checked.json
+  export/ai-vision.json
   questions.json  (minimal technical bank for a later research pass)
 
 Exam header comes from the catalog only. Explanation is omitted. Items with
@@ -35,6 +36,7 @@ import ocr_extract as O
 import ocr_retry
 import owner_corrections as OC
 import review_sheet
+import ai_vision as AI
 
 DEFAULT_DOMAIN = 'Unassigned'
 
@@ -424,6 +426,7 @@ def main(argv=None):
     ap.add_argument('--catalog', help='catalog.csv (defaults to workspace catalog.csv).')
     ap.add_argument('--root', help='Workspace root.')
     ap.add_argument('--corrections', help='Path to owner-corrections.json')
+    ap.add_argument('--ai-reads', help='Path to ai-reads.json')
     args = ap.parse_args(argv)
     if args.root:
         paths.set_root(args.root)
@@ -452,11 +455,14 @@ def main(argv=None):
     deny = fidelity.make_deny(fid_cfg) if fid_cfg else None
 
     corrections = OC.load_corrections(args.root, exam, args.corrections)
+    ai_reads = AI.load_reads(args.root, exam, getattr(args, 'ai_reads', None), out_dir=out)
     ocr_cfg = V.load_ocr_config() or {}
     retry_cfg = ocr_retry.retry_config(ocr_cfg)
     pdf = O.find_pdf(out)
     retry_logs = []
     owner_records = []
+    ai_records = []
+    ai_by_key = {}
 
     questions = []
     held = []
@@ -493,24 +499,89 @@ def main(argv=None):
             else:
                 owner_records.append(dict(rec, owner_checked=False,
                                           rejected_reason=(hold or {}).get('reason') or 'type or schema failed'))
-        elif hold and ocr_retry.is_ocr_hold(hold, gate) and retry_cfg.get('enabled', True):
-            new_ocr, retry_log = ocr_retry.retry_item(item, ocr_item, out, pdf, ocr_cfg)
-            q2, hold2, result2, gate2 = export_one(item, vis, new_ocr, exam, domain, min_conf, fid_cfg=fid_cfg, deny=deny)
-            if hold2 is None and q2 is not None:
-                retry_log['outcome'] = 'recovered'
-                retry_log['gate_ok'] = True
-                q, hold, result, gate = q2, hold2, result2, gate2
-                ocr_item = new_ocr
-                ocr_items[key] = new_ocr
-            else:
-                retry_log['outcome'] = 'still_held'
-                retry_log['gate_ok'] = False
-                retry_log['after_reason'] = (hold2 or {}).get('reason') or ((gate2 or {}).get('reason') or '')
-                if gate2:
-                    gate = gate2
-                    hold = hold2 or hold
-                    result = result2 or result
-            retry_logs.append(retry_log)
+        elif hold and ocr_retry.is_ocr_hold(hold, gate):
+            if retry_cfg.get('enabled', True):
+                new_ocr, retry_log = ocr_retry.retry_item(item, ocr_item, out, pdf, ocr_cfg)
+                q2, hold2, result2, gate2 = export_one(item, vis, new_ocr, exam, domain, min_conf, fid_cfg=fid_cfg, deny=deny)
+                if hold2 is None and q2 is not None:
+                    retry_log['outcome'] = 'recovered'
+                    retry_log['gate_ok'] = True
+                    q, hold, result, gate = q2, hold2, result2, gate2
+                    ocr_item = new_ocr
+                    ocr_items[key] = new_ocr
+                else:
+                    retry_log['outcome'] = 'still_held'
+                    retry_log['gate_ok'] = False
+                    retry_log['after_reason'] = (hold2 or {}).get('reason') or ((gate2 or {}).get('reason') or '')
+                    if gate2:
+                        gate = gate2
+                        hold = hold2 or hold
+                        result = result2 or result
+                    if new_ocr is not None:
+                        ocr_item = new_ocr
+                        ocr_items[key] = new_ocr
+                retry_logs.append(retry_log)
+            region_cfg = (retry_cfg.get('page_region') or {})
+            if hold and ocr_retry.is_ocr_hold(hold, gate) and region_cfg.get('enabled', True):
+                new_ocr, region_log = ocr_retry.retry_page_region(item, ocr_item, out, pdf, ocr_cfg)
+                q2, hold2, result2, gate2 = export_one(item, vis, new_ocr, exam, domain, min_conf, fid_cfg=fid_cfg, deny=deny)
+                if hold2 is None and q2 is not None:
+                    region_log['outcome'] = 'recovered'
+                    region_log['gate_ok'] = True
+                    q, hold, result, gate = q2, hold2, result2, gate2
+                    ocr_item = new_ocr
+                    ocr_items[key] = new_ocr
+                else:
+                    region_log['outcome'] = 'still_held'
+                    region_log['gate_ok'] = False
+                    region_log['after_reason'] = (hold2 or {}).get('reason') or ((gate2 or {}).get('reason') or '')
+                    if gate2:
+                        gate = gate2
+                        hold = hold2 or hold
+                        result = result2 or result
+                    if new_ocr is not None:
+                        ocr_item = new_ocr
+                        ocr_items[key] = new_ocr
+                retry_logs.append(region_log)
+            if hold and ocr_retry.is_ocr_hold(hold, gate):
+                read = ai_reads.get(key)
+                if not read:
+                    hook = AI.run_provider(item, (ocr_item or {}).get('images') or [], ocr_cfg)
+                    if isinstance(hook, dict) and AI.is_complete_read(hook):
+                        hook = dict(hook)
+                        hook.setdefault('question_key', key)
+                        read = hook
+                if read:
+                    verdict = AI.accept_ai_text(
+                        read.get('transcribed_text') or read.get('text') or '',
+                        ocr_item, item, fid_cfg=fid_cfg, deny=deny,
+                        min_conf=float((AI.vision_config(ocr_cfg) or {}).get('accept_ocr_word_confidence') or 90),
+                    )
+                    rec = AI.build_record(item, read, verdict)
+                    ai_by_key[key] = dict(read, verdict=verdict)
+                    if verdict.get('ok') and q is not None:
+                        schema_q = AI.mark_reviewer_needed(q)
+                        errs = schema_errors_for_question(schema_q, exam)
+                        # Type and key already produced q; schema must still pass.
+                        type_ok = bool(result.get('type')) and not result.get('held')
+                        if errs or not type_ok:
+                            rec['accepted'] = False
+                            rec['reason'] = rec.get('reason') or ''
+                            extra = ('; '.join(errs) if errs else 'type or key rules failed')
+                            rec['reason'] = (rec['reason'] + '; ' + extra).strip('; ')
+                            ai_records.append(rec)
+                        else:
+                            q = schema_q
+                            hold = None
+                            rec['accepted'] = True
+                            rec['reason'] = ''
+                            ai_records.append(rec)
+                    else:
+                        if q is None and verdict.get('ok'):
+                            rec['accepted'] = False
+                            rec['reason'] = (rec.get('reason') or '') + '; type or key rules failed'
+                            rec['reason'] = rec['reason'].strip('; ')
+                        ai_records.append(rec)
         fid_row = {
             'question_key': key,
             'status': 'exported' if q and not hold else 'held',
@@ -527,6 +598,10 @@ def main(argv=None):
                 'ocr_agree', 'type_rules')})
         if owner_applied and q and not hold:
             fid_row['owner_checked'] = True
+        if key in ai_by_key:
+            fid_row['ai_vision'] = True
+            fid_row['ai_vision_accepted'] = bool(q and not hold and any(
+                r.get('accepted') and r.get('question_key')==key for r in ai_records))
         if hold:
             if not fid_row['reason']:
                 fid_row['reason'] = hold.get('reason') or ''
@@ -593,9 +668,11 @@ def main(argv=None):
         fidelity.write_reports(out, exam, fid_rows)
     if retry_logs:
         ocr_retry.write_retry_log(out, retry_logs, exam=exam)
-    review_sheet.write_review_sheet(out, exam, split, held, ocr_items)
+    review_sheet.write_review_sheet(out, exam, split, held, ocr_items, ai_by_key=ai_by_key)
     if owner_records:
         OC.write_records(out, exam, owner_records)
+    if ai_records:
+        AI.write_report(out, exam, ai_records)
     print('technical export: %s detected=%s held=%s types=%s file=%s' % (
         exam, len(questions), len(held), by_type, dest))
     return 0

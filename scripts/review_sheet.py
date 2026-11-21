@@ -47,8 +47,9 @@ def _image_paths(item, ocr_item, out_dir) -> list[str]:
     return paths
 
 
-def build_rows(exam, split, held, ocr_items, out_dir) -> list[dict]:
+def build_rows(exam, split, held, ocr_items, out_dir, ai_by_key=None) -> list[dict]:
     rows = []
+    ai_by_key = ai_by_key or {}
     for hold in held or []:
         key = hold.get('question_key') if isinstance(hold, dict) else None
         if not key:
@@ -57,6 +58,9 @@ def build_rows(exam, split, held, ocr_items, out_dir) -> list[dict]:
         ocr_item = (ocr_items or {}).get(key) or {}
         fid = hold.get('fidelity') if isinstance(hold.get('fidelity'), dict) else {}
         reason = hold.get('reason') or fid.get('reason') or ''
+        ai = ai_by_key.get(key) or {}
+        verdict = ai.get('verdict') if isinstance(ai.get('verdict'), dict) else {}
+        suggestion = (ai.get('transcribed_text') or ai.get('text') or '').strip()
         rows.append({
             'exam_code': exam,
             'question_key': key,
@@ -64,6 +68,8 @@ def build_rows(exam, split, held, ocr_items, out_dir) -> list[dict]:
             'ocr_text': _ocr_text(ocr_item),
             'pdf_text': item.get('source_text') or '',
             'hold_reason': reason,
+            'ai_suggestion': suggestion,
+            'ai_reject_reason': '' if not suggestion else (verdict.get('reason') or ''),
             'owner_text': '',
             'owner_decision': '',
         })
@@ -86,6 +92,8 @@ def _write_markdown(exam, rows) -> str:
             '',
             '- Images: %s' % (', '.join(row['image_paths']) or '(none)'),
             '- Hold reason: %s' % (row['hold_reason'] or '(none)'),
+            '- AI suggestion: %s' % (row.get('ai_suggestion') or '(none)'),
+            '- AI reject reason: %s' % (row.get('ai_reject_reason') or '(none)'),
             '- owner_text:',
             '- owner_decision:',
             '',
@@ -125,6 +133,8 @@ def _write_html(exam, rows) -> str:
         parts.append('<ul>')
         parts.append('<li>Images: %s</li>' % html.escape(', '.join(row['image_paths']) or '(none)'))
         parts.append('<li>Hold reason: %s</li>' % html.escape(row['hold_reason'] or '(none)'))
+        parts.append('<li>AI suggestion: %s</li>' % html.escape(row.get('ai_suggestion') or '(none)'))
+        parts.append('<li>AI reject reason: %s</li>' % html.escape(row.get('ai_reject_reason') or '(none)'))
         parts.append('<li>owner_text:</li>')
         parts.append('<li>owner_decision:</li>')
         parts.append('</ul>')
@@ -134,10 +144,10 @@ def _write_html(exam, rows) -> str:
     return '\n'.join(parts)
 
 
-def write_review_sheet(out_dir, exam, split, held, ocr_items) -> dict:
+def write_review_sheet(out_dir, exam, split, held, ocr_items, ai_by_key=None) -> dict:
     export_dir = os.path.join(out_dir, 'export')
     os.makedirs(export_dir, exist_ok=True)
-    rows = build_rows(exam, split, held, ocr_items, out_dir)
+    rows = build_rows(exam, split, held, ocr_items, out_dir, ai_by_key=ai_by_key)
     payload = {
         'schema_version': 1,
         'exam_code': exam,
