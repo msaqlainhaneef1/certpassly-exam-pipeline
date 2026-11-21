@@ -70,7 +70,7 @@ def _words_from_lines(lines):
             except (TypeError, ValueError):
                 continue
             words.append(dict(text=str(tok).strip(), conf=round(conf, 1),
-                              x=w.get('x'), y=w.get('y')))
+                              x=w.get('x'), y=w.get('y'), w=w.get('w'), h=w.get('h')))
         if not l.get('words') and (l.get('text') or '').strip():
             words.append(dict(text=l['text'].strip(), conf=float(l.get('minconf') or 0)))
     return words
@@ -134,7 +134,8 @@ def ocr_image(media, fname, cfg, role):
         rec['passes'][pid] = dict(text=result['text'], mean_confidence=result['mean_confidence'],
                                   min_confidence=result['min_confidence'],
                                   psm=result['psm'], preprocess=result['preprocess'],
-                                  word_count=len(result['words']))
+                                  word_count=len(result['words']),
+                                  words=result['words'])
         norms.append(_norm_ocr_text(result['text']))
         if primary is None:
             primary = result
@@ -412,6 +413,68 @@ def find_pdf(out, explicit=None):
     return None
 
 
+def rescan_answer_areas(report, visual, media, cfg, exhibit_items=None):
+    """OCR the question image of a layout-read answer area a second time with
+    fidelity.answer_area_passes. The result is kept next to the default read as
+    item['answer_area_ocr']; the export tries the default read first and this one
+    only when the default read is held for OCR reasons. Both passes of either
+    read must agree and reach the word threshold on their own."""
+    fcfg = (cfg or {}).get('fidelity') or {}
+    sets = [s for s in [fcfg.get('answer_area_passes')] + list(fcfg.get('answer_area_extra_pass_sets') or []) if s]
+    if not sets:
+        return 0
+    n = 0
+    targets = {}
+    for key, vis in visual.items():
+        if (vis.get('alt_read') or {}).get('area') and vis.get('qimg'):
+            targets[key] = {vis['qimg']}
+    for key, item in report['items'].items():
+        # exhibits and screenshots of lettered-choice items (image_based_choice)
+        if key not in visual and (exhibit_items or {}).get(key):
+            targets[key] = set(exhibit_items[key])
+    for key, files in targets.items():
+        item = report['items'].get(key)
+        if not item:
+            continue
+        recs = []
+        for passes in sets:
+            area_cfg = dict(cfg)
+            area_cfg['fidelity'] = dict(fcfg, passes=list(passes))
+            rec, k = _rescan_item(item, files, media, area_cfg, passes)
+            n += k
+            if rec:
+                recs.append(rec)
+        if recs:
+            item['answer_area_ocr'] = recs[0]
+            item['answer_area_ocr_sets'] = recs
+    return n
+
+
+def _rescan_item(item, files, media, area_cfg, passes):
+    n = 0
+    images = []
+    changed = False
+    for im in item.get('images') or []:
+        if im.get('file') in files and im.get('role') == 'question':
+            rec_img, _ = ocr_image(media, im['file'], area_cfg, 'question')
+            rec_img['answer_area_passes'] = True
+            images.append(rec_img)
+            changed = True
+            n += 1
+        else:
+            images.append(im)
+    if not changed:
+        return None, n
+    confs = [im['mean_confidence'] for im in images if im.get('mean_confidence') is not None]
+    mins = [im['min_confidence'] for im in images if im.get('min_confidence') is not None]
+    return dict(
+        images=images,
+        confidence=round(sum(confs) / len(confs), 1) if confs else None,
+        min_confidence=min(mins) if mins else None,
+        agree=all(im.get('agree', True) for im in images) if images else True,
+        passes=[p.get('id') for p in passes]), n
+
+
 def main(argv=None):
     argv = list(sys.argv if argv is None else argv)
     if len(argv) < 2:
@@ -454,6 +517,9 @@ def main(argv=None):
     visual = {}
     if os.path.isfile(visual_path):
         visual = json.load(open(visual_path, encoding='utf-8'))
+    exhibit_items = {k: list(r.get('question_images') or []) for k, r in split.items()
+                     if r.get('options') and r.get('question_images')}
+    rescan_answer_areas(report, visual, media, cfg, exhibit_items)
     # attach OCR confidence onto visual rows already stored there
     for key, vis in visual.items():
         o = report['items'].get(key) or {}

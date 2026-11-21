@@ -85,6 +85,74 @@
         "scale": 2,
         "preprocess": "threshold"
       }
-    ]
+    ],
+    "answer_area_passes": [
+      {
+        "id": "psm3_x4_otsu",
+        "psm": 3,
+        "scale": 4,
+        "preprocess": "threshold"
+      },
+      {
+        "id": "psm3_x4",
+        "psm": 3,
+        "scale": 4,
+        "preprocess": "none"
+      }
+    ],
+    "answer_area_extra_pass_sets": [
+      [
+        {
+          "id": "psm3_x1",
+          "psm": 3,
+          "scale": 1,
+          "preprocess": "none"
+        },
+        {
+          "id": "psm3_x2_otsu",
+          "psm": 3,
+          "scale": 2,
+          "preprocess": "threshold"
+        }
+      ]
+    ],
+    "answer_area_extra_pass_sets_note": "Tried after answer_area_passes, only for the same images and only when the item is still held for reading reasons. Larger fonts lose text lines next to boxes at 4x and in page mode 6; this set keeps page mode 3 at 1x and 2x. Each set must pass every gate on its own, and every confident word of the default read must still be in the export.",
+    "answer_area_passes_note": "Used only for a question image whose answer area (Yes/No grid or drop-down lists) was read by layout. Both passes must still agree word for word and every word of the first pass must reach min_word_confidence. Chosen on the AB-730 screenshots: 4x upscale reads small UI fonts with higher confidence."
+  },
+  "retry": {
+    "enabled": true,
+    "dpi": 350,
+    "scale": 3,
+    "grayscale": true,
+    "sharpen": true,
+    "contrast": 1.5,
+    "clahe": true,
+    "brightness": 0,
+    "binarize": false,
+    "prefer_pdf_raster": true,
+    "pdf_enhance_scale": 1,
+    "page_region": {
+      "enabled": true,
+      "dpi": 400,
+      "padding_px": 12,
+      "grayscale": true,
+      "sharpen": true,
+      "contrast": 1.5,
+      "clahe": true,
+      "binarize": false,
+      "enhance_scale": 1
+    }
+  },
+  "ai_vision": {
+    "enabled": false,
+    "provider": "none",
+    "model": "qwen/qwen3.8-27b",
+    "temperature": 0,
+    "timeout_seconds": 60,
+    "max_retries": 2,
+    "max_calls_per_run": 50,
+    "api_url": "https://api.groq.com/openai/v1/chat/completions",
+    "use_committed_reads": true,
+    "accept_ocr_word_confidence": 90
   }
 }

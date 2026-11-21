@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "default_domain": "Unassigned",
   "markers": {
     "yes_no": {
@@ -40,6 +40,23 @@
         "DRAG DROP",
         "drag (each|the) "
       ]
+    },
+    "ordering": {
+      "patterns": [
+        "\\b(correct|right|proper)\\s+(order|sequence)\\b",
+        "\\barrange\\b",
+        "\\bin\\s+sequence\\b"
+      ]
+    },
+    "matching": {
+      "patterns": [
+        "\\bmatch\\s+(each|the)\\b"
+      ]
+    },
+    "categorize": {
+      "patterns": [
+        "\\b(categori[sz]e|classify)\\b"
+      ]
     }
   },
   "rules": [
@@ -66,7 +83,12 @@
           ]
         }
       ],
-      "reason": "two True/False or Yes/No options"
+      "reason": "two True/False or Yes/No options",
+      "none": [
+        {
+          "has_structure": true
+        }
+      ]
     },
     {
       "id": "image_based_choice",
@@ -85,7 +107,12 @@
           "answer_letter_count_max": 1
         }
       ],
-      "reason": "lettered options with an exhibit image"
+      "reason": "lettered options with an exhibit image",
+      "none": [
+        {
+          "has_structure": true
+        }
+      ]
     },
     {
       "id": "multiple_select",
@@ -116,7 +143,12 @@
           }
         ]
       ],
-      "reason": "more than one answer letter in the owner key, or the stem asks for more than one choice"
+      "reason": "more than one answer letter in the owner key, or the stem asks for more than one choice",
+      "none": [
+        {
+          "has_structure": true
+        }
+      ]
     },
     {
       "id": "single_choice",
@@ -151,6 +183,9 @@
             "dropdown",
             "dragdrop"
           ]
+        },
+        {
+          "has_structure": true
         }
       ],
       "not_all": [
@@ -246,9 +281,102 @@
         },
         {
           "visual_regions_min": 1
+        },
+        {
+          "answer_region_count_max": 1
         }
       ],
-      "reason": "hotspot with a single region"
+      "reason": "hotspot with exactly one marked region"
+    },
+    {
+      "id": "single_choice_matrix",
+      "type": "single_choice_matrix",
+      "all": [
+        {
+          "visual_type": "matrix"
+        },
+        {
+          "visual_rows_min": 1
+        }
+      ],
+      "none": [
+        {
+          "marker": "yes_no"
+        }
+      ],
+      "reason": "grid of controls with a header over every column; one column per row"
+    },
+    {
+      "id": "ordering",
+      "type": "ordering",
+      "all": [
+        {
+          "structure": "ordering"
+        }
+      ],
+      "reason": "lettered steps; the answer lists every step once in order"
+    },
+    {
+      "id": "matching",
+      "type": "matching",
+      "all": [
+        {
+          "structure": "matching"
+        }
+      ],
+      "reason": "numbered items matched to lettered targets; every target used"
+    },
+    {
+      "id": "categorization",
+      "type": "categorization",
+      "all": [
+        {
+          "structure": "categorization"
+        }
+      ],
+      "reason": "numbered items placed in lettered categories"
+    },
+    {
+      "id": "drag_drop_text",
+      "type": "drag_drop",
+      "all": [
+        {
+          "structure": "drag_drop"
+        }
+      ],
+      "reason": "DRAG DROP with numbered items and lettered slots in the text"
+    },
+    {
+      "id": "scenario_standalone",
+      "type": "scenario_standalone",
+      "all": [
+        {
+          "structure": "scenario"
+        },
+        {
+          "has_options": true
+        },
+        {
+          "answer_letter_count": 1
+        }
+      ],
+      "reason": "Scenario: block, then one question with lettered options"
+    },
+    {
+      "id": "case_study_group",
+      "type": "case_study_group",
+      "all": [
+        {
+          "structure": "case_study"
+        },
+        {
+          "has_options": true
+        },
+        {
+          "answer_letter_count": 1
+        }
+      ],
+      "reason": "question inside a Case Study block shared by several questions"
     }
   ],
   "hold": {
@@ -259,6 +387,7 @@
     "dragdrop_without_pairs": "DRAG DROP marker is present but pairs were not read reliably",
     "low_ocr_confidence": "OCR confidence {confidence} is below the minimum {minimum}",
     "uncertain_answer_marks": "answer marks in the image were not reliable enough to set a key",
-    "missing_tesseract": "a visual item needs OCR but tesseract is not installed"
+    "missing_tesseract": "a visual item needs OCR but tesseract is not installed",
+    "structure_unreadable": "the text has a {kind} layout but it could not be read exactly: {why}"
   }
 }

@@ -2,6 +2,7 @@
 """Draft structure + key for visual items from images. Scripted (Tesseract + marker boxes). Usage: analyze_visual.py <out_dir>"""
 import json, re, sys, os
 sys.path.insert(0, os.path.dirname(__file__)); import vision_util as V
+import answer_area as A
 
 def kind_of(stem):
     s = stem.lower()
@@ -85,6 +86,184 @@ def key_dropdown(L, boxes):
     return key, blank_out, other, notes
 
 
+def _agreed(key_by_method, want=2):
+    """Key shared by methods from at least `want` pixel families, and no method disagrees."""
+    present = {n: v for n, v in key_by_method.items() if v}
+    groups = {}
+    for n, v in present.items():
+        groups.setdefault(json.dumps(v, sort_keys=True), []).append(n)
+    if len(groups) != 1:
+        return None, sorted(present)
+    sig, names = next(iter(groups.items()))
+    if len({A.METHOD_FAMILY.get(n, n) for n in names}) < want:
+        return None, sorted(present)
+    return json.loads(sig), sorted(names)
+
+
+HOTSPOT_RX = re.compile(r'^\s*HOTSPOT\b')
+DROPDOWN_WORDS = ('completes the sentence', 'drop-down', 'dropdown')
+
+
+def _candidate_layouts(d, L, img_path, W, H, stem, acfg):
+    """Every answer-area layout that fits. Yes/No keeps its own reader; the others
+    are tried together so that exactly one layout must fit."""
+    if d['kind'] == 'yes_no':
+        layout, why = A.yes_no_layout(L, img_path, W, H, acfg)
+        return ([('yes_no', layout)] if layout else []), [why] if why else []
+    fits, whys = [], []
+    tries = []
+    if d['kind'] == 'dropdown':
+        tries.append('dropdown')
+    if d['kind'] == 'dropdown' or HOTSPOT_RX.search(stem or ''):
+        tries.append('matrix')
+    for name in tries:
+        if name == 'dropdown':
+            layout, why = A.dropdown_layout(L, img_path, acfg)
+        else:
+            layout, why = A.matrix_layout(L, img_path, W, H, acfg)
+            if layout and layout.get('yes_no_headers'):
+                layout, why = None, 'grid headers are Yes and No but the stem has no Yes/No instruction'
+        if layout:
+            fits.append((name, layout))
+        else:
+            whys.append('%s: %s' % (name, why))
+    low = (stem or '').lower()
+    if not fits and HOTSPOT_RX.search(stem or '') and not any(w in low for w in DROPDOWN_WORDS):
+        layout, why = A.hotspot_layout(L, img_path, W, H, acfg)
+        if layout:
+            fits.append(('hotspot', layout))
+        else:
+            whys.append('hotspot: %s' % why)
+    return fits, whys
+
+
+def read_answer_area(d, L, img_path, media, aimgs, methods, W, H, cfg, stem=''):
+    """Layout-scoped answer-area reading (see answer_area.py)."""
+    acfg = A.config(cfg)
+    if len(aimgs) != 1:
+        d['notes'].append('answer area needs exactly one answer image (found %s)' % len(aimgs))
+        return
+    apath = os.path.join(media, aimgs[0])
+    fits, whys = _candidate_layouts(d, L, img_path, W, H, stem, acfg)
+    if not fits:
+        d['notes'].append('answer area: ' + '; '.join(w for w in whys if w))
+        return
+    if len(fits) > 1:
+        d['notes'].append('answer area: more than one layout fits (%s); not guessed' % ', '.join(n for n, _ in fits))
+        return
+    name, layout = fits[0]
+    marks = {
+        'marker_box': methods.get('marker_box') or [],
+        'checked_box': methods.get('checked_box') or [],
+        'ring_loop': A.ring_marks(apath),
+    }
+    diff, info = A.diff_marks(img_path, apath, acfg)
+    marks['image_diff'] = diff
+    d['answer_diff'] = info
+    d['area'] = layout
+    detail = {}
+    if name in ('yes_no', 'matrix'):
+        if name == 'matrix':
+            d['kind'] = 'matrix'
+            d['columns'] = layout['column_headers']
+        d['rows'] = [dict(id=x['id'], text=x['text'], minconf=x['minconf']) for x in layout['rows']]
+        for mname, mk in marks.items():
+            key, det = A.grid_key(mk, layout)
+            detail[mname] = det
+            if key:
+                d['key_by_method'][mname] = key
+    elif name == 'dropdown':
+        d['blanks'] = [dict(id=b['id'], choices=b['choices'], minconf=b['minconf']) for b in layout['blanks']]
+        d['segments'] = layout['segments']
+        d['text_lines'] = [dict(t=t) for t in layout['prompt_lines']]
+        for mname, mk in marks.items():
+            key, det = A.dropdown_key(mk, layout)
+            detail[mname] = det
+            if key:
+                d['key_by_method'][mname] = key
+    else:
+        d['kind'] = 'hotspot'
+        d['regions'] = [dict(r) for r in layout['regions']]
+        d['text_lines'] = [dict(t=t) for t in layout['other_lines']]
+        for mname, mk in marks.items():
+            if mname in ('checked_box',):
+                continue
+            key, det = A.hotspot_key(mk, layout)
+            detail[mname] = det
+            if key:
+                d['key_by_method'][mname] = key
+    d['method_detail'] = detail
+    agreed, names = _agreed(d['key_by_method'], int(acfg.get('min_agreeing_methods', 2)))
+    d['key'] = agreed if agreed else ({} if name != 'hotspot' else [])
+    d['key_methods'] = names if agreed else []
+    if name == 'dropdown' and agreed:
+        for b in d['blanks']:
+            b['selected'] = agreed.get(b['id'])
+    # The answer image is a copy of the question image plus marks: its words add nothing.
+    agreed_marks = []
+    for mname in names if agreed else []:
+        agreed_marks.extend(marks.get(mname) or [])
+    dup, dinfo = A.is_duplicate_answer_image(img_path, apath, agreed_marks + diff, acfg) if agreed else (False, {})
+    d['answer_image_duplicate'] = bool(dup)
+    d['answer_duplicate_check'] = dinfo
+
+
+def area_primary_pass(cfg):
+    """First answer-area OCR pass from config/ocr.json (fidelity.answer_area_passes), or None."""
+    passes = ((cfg or {}).get('fidelity') or {}).get('answer_area_passes') or []
+    return passes[0] if passes else None
+
+
+def _layout_lines(img_path, kind, cfg):
+    """Answer-area layouts read the same OCR pass the fidelity gate checks, so row and
+    blank text is built from exactly the words that were scored."""
+    spec = area_primary_pass(cfg) if kind in ('yes_no', 'dropdown', 'hotspot_candidate') else None
+    if not spec:
+        return V.ocr_lines(img_path)
+    lines, size, _ = V.ocr_lines_configured(img_path, cfg, psm=spec.get('psm'),
+                                            preprocess=spec.get('preprocess'), scale=spec.get('scale'))
+    if size == (0, 0):
+        return V.ocr_lines(img_path)
+    return lines, size
+
+
+def analyze_item(r, M, cfg, read='default'):
+    """One visual item. read='default' uses the default OCR read for the layout;
+    read='area' uses the first fidelity.answer_area_passes pass."""
+    stem = r.get('stem') or ''
+    qimg = r['question_images'][-1]
+    d = dict(kind=kind_of(stem), qimg=qimg, exhibits=r['question_images'][:-1], aimg=r.get('answer_images') or [], notes=[])
+    img_path = f'{M}/{qimg}'
+    if not os.path.isfile(img_path):
+        d['notes'].append('question image missing')
+        d['ocr'] = []
+        return d
+    wants_area = d['kind'] in ('yes_no', 'dropdown') or bool(HOTSPOT_RX.search(stem))
+    if read == 'area' and wants_area:
+        L, (W, H) = _layout_lines(img_path, 'yes_no', cfg)
+        d['read'] = 'answer_area_passes'
+    else:
+        L, (W, H) = V.ocr_lines(img_path)
+        d['read'] = 'default'
+    d['ocr'] = [dict(t=l['text'], x=round(l['x'], 3), y=round(l['y'], 3), c=int(l['minconf'])) for l in L]
+    if L:
+        d['ocr_confidence'] = round(sum(float(l['minconf']) for l in L) / len(L), 1)
+        d['ocr_min_confidence'] = round(min(float(l['minconf']) for l in L), 1)
+    else:
+        d['ocr_confidence'] = None
+        d['ocr_min_confidence'] = None
+    methods = _collect_method_marks(M, r.get('answer_images') or [], cfg)
+    boxes = methods['marker_box']
+    d['boxes'] = [dict(x=round(b['x'], 4), y=round(b['y'], 4), w=round(b['w'], 4), h=round(b['h'], 4), img=b['img']) for b in boxes]
+    if not r.get('answer_images'): d['notes'].append('no answer image in file')
+    if len(r.get('answer_images') or []) > 1: d['notes'].append('several answer images; box coordinates mixed, needs review')
+    d['key_by_method'] = {}
+    aimgs = r.get('answer_images') or []
+    if wants_area:
+        read_answer_area(d, L, img_path, M, aimgs, methods, W, H, cfg, stem=stem)
+    return d
+
+
 def run(out, split=None):
     if split is None:
         split = json.load(open(f'{out}/extracted/split.json'))
@@ -93,47 +272,13 @@ def run(out, split=None):
     res = {}
     for k, r in split.items():
         if r.get('options') or not r.get('question_images'): continue
-        qimg = r['question_images'][-1]; d = dict(kind=kind_of(r.get('stem') or ''), qimg=qimg, exhibits=r['question_images'][:-1], aimg=r.get('answer_images') or [], notes=[])
-        img_path = f'{M}/{qimg}'
-        if not os.path.isfile(img_path):
-            d['notes'].append('question image missing')
-            d['ocr'] = []
-            res[k] = d
-            continue
-        L, (W, H) = V.ocr_lines(img_path); d['ocr'] = [dict(t=l['text'], x=round(l['x'], 3), y=round(l['y'], 3), c=int(l['minconf'])) for l in L]
-        if L:
-            d['ocr_confidence'] = round(sum(float(l['minconf']) for l in L) / len(L), 1)
-            d['ocr_min_confidence'] = round(min(float(l['minconf']) for l in L), 1)
-        else:
-            d['ocr_confidence'] = None
-            d['ocr_min_confidence'] = None
-        methods = _collect_method_marks(M, r.get('answer_images') or [], cfg)
-        boxes = methods['marker_box']
-        d['boxes'] = [dict(x=round(b['x'], 4), y=round(b['y'], 4), w=round(b['w'], 4), h=round(b['h'], 4), img=b['img']) for b in boxes]
-        if not r.get('answer_images'): d['notes'].append('no answer image in file');
-        if len(r.get('answer_images') or []) > 1: d['notes'].append('several answer images; box coordinates mixed, needs review')
-        d['key_by_method'] = {}
-        if d['kind'] == 'yes_no':
-            key, rows, note = key_yes_no(L, boxes)
-            if rows:
-                d['rows'] = rows
-                d['key'] = key
-            if note:
-                d['notes'].append(note)
-            for name, marks in methods.items():
-                k2, _, n2 = key_yes_no(L, marks)
-                if k2:
-                    d['key_by_method'][name] = k2
-        elif d['kind'] == 'dropdown':
-            key, blanks, other, notes = key_dropdown(L, boxes)
-            d['blanks'] = blanks
-            d['text_lines'] = [dict(t=l['text'], x=round(l['x'], 2), y=round(l['y'], 2)) for l in other]
-            d['key'] = key
-            d['notes'].extend(notes)
-            for name, marks in methods.items():
-                k2, _, _, _ = key_dropdown(L, marks)
-                if k2:
-                    d['key_by_method'][name] = k2
+        d = analyze_item(r, M, cfg, 'default')
+        if area_primary_pass(cfg) and (d['kind'] in ('yes_no', 'dropdown') or HOTSPOT_RX.search(r.get('stem') or '')):
+            # A second, sharper read of the same answer area. The export tries it
+            # only when the default read is held for reading reasons.
+            alt = analyze_item(r, M, cfg, 'area')
+            if alt.get('area'):
+                d['alt_read'] = alt
         res[k] = d
     os.makedirs(f'{out}/extracted', exist_ok=True)
     json.dump(res, open(f'{out}/extracted/visual_draft.json', 'w'), indent=1, ensure_ascii=False)

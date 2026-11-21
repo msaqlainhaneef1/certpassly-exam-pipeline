@@ -144,6 +144,15 @@ def _condition(cond, item, visual, marks):
         return False
     if 'not_markers_all' in cond and all(m in marks for m in cond['not_markers_all']):
         return False
+    if 'structure' in cond and (item.get('_structure') or {}).get('type') != cond['structure']:
+        return False
+    if 'has_structure' in cond and bool(item.get('_structure')) != bool(cond['has_structure']):
+        return False
+    if 'answer_region_count_max' in cond:
+        key = vis.get('key')
+        n = len(key) if isinstance(key, (list, dict)) else (1 if key else 0)
+        if n > int(cond['answer_region_count_max']):
+            return False
     if 'visual_regions_min' in cond:
         regions = vis.get('regions') or vis.get('hotspot_regions') or []
         if len(regions) < int(cond['visual_regions_min']):
@@ -205,11 +214,11 @@ def _hold_reasons(rules, item, visual, marks, ocr=None, min_confidence=None):
         notes.append(holds.get('yes_no_without_rows', 'Yes/No marker without rows'))
     if 'dropdown' in marks and not (vis.get('blanks') or []):
         notes.append(holds.get('dropdown_without_blanks', 'drop-down marker without blanks'))
-    if 'hotspot' in marks and not (vis.get('regions') or vis.get('hotspot_regions') or vis.get('type') == 'active_screen' or vis.get('blanks') or vis.get('rows')):
+    if 'hotspot' in marks and not (vis.get('regions') or vis.get('hotspot_regions') or vis.get('type') == 'active_screen' or vis.get('blanks') or vis.get('rows') or item.get('_structure')):
         # HOTSPOT is also used as a heading for dropdown/matrix items in some files
         if 'yes_no' not in marks and 'dropdown' not in marks:
             notes.append(holds.get('hotspot_without_regions', 'HOTSPOT marker without regions'))
-    if 'dragdrop' in marks and not vis.get('pairs'):
+    if 'dragdrop' in marks and not vis.get('pairs') and (item.get('_structure') or {}).get('type') != 'drag_drop':
         notes.append(holds.get('dragdrop_without_pairs', 'DRAG DROP marker without pairs'))
     if ocr and ocr.get('uncertain_marks'):
         notes.append(holds.get('uncertain_answer_marks', 'answer marks were not reliable'))
