@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (local branch feat/groq-ai-vision)
+
+A Groq provider can transcribe items still held after the enhance retry and the 400 dpi page-region retry. It is off by default. A private runner can enable it with environment variables. The default model is `qwen/qwen3.8-27b`, temperature is 0, and images are sent as data URIs with a User-Agent header. The API key is read only from `GROQ_API_KEY` and is never logged or written to reports. A per-run cap (default 50 calls), a timeout, and a small retry limit protect usage. `CERTPASSLY_USE_COMMITTED_AI_READS=false` or `--ignore-committed-ai-reads` skips committed `review/ai-reads.json` so the live provider does the reads. Acceptance still uses the original dual OCR passes and the PDF text layer. Failures stay on the review sheet with the AI text as a suggestion. Provenance (model, request time, image sha256, call count) is written to `export/ai-vision.json`.
+
+Tests: `tests/test_ai_vision_groq.py` (mock HTTP, no live calls).
+
+
 ## Unreleased (local branch feat/page-region-ai-vision)
 
 If the first OCR enhance retry still holds an item, a second scripted pass crops the question region from a 400 dpi render of the PDF page and reruns the same strict gate.

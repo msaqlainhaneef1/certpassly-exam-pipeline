@@ -76,7 +76,9 @@ When the first enhance retry still holds an item for OCR quality, a second scrip
 
 ## AI vision hook
 
-If both scripted retries still hold the item, a committed `review/ai-reads.json` (or `review/ai-reads/QUESTION.json`) may supply a transcription. The hook in `scripts/ai_vision.py` is off by default (`ai_vision.enabled` is false, `provider` is `none`) because Actions has no AI key. A later local provider can be plugged in through `hook_module`; the hook never auto-fills empty files.
+If both scripted retries still hold the item, an AI vision provider can transcribe the held images. The hook in `scripts/ai_vision.py` is off by default (`ai_vision.enabled` is false, `provider` is `none`). A private runner can set `CERTPASSLY_AI_VISION_ENABLED=true` and `CERTPASSLY_AI_VISION_PROVIDER=groq` to call Groq after the scripted retries. The Groq model default is `qwen/qwen3.8-27b`, temperature is 0, and the prompt asks for a strict transcription only. The API key is read from the environment variable `GROQ_API_KEY` and is never written to logs or reports. A per-run cap (`ai_vision.max_calls_per_run`, default 50) limits provider calls. Requests use a User-Agent header and send images as data URIs. Timeouts and a small number of retries apply to transient HTTP errors.
+
+Committed `review/ai-reads.json` (or `review/ai-reads/QUESTION.json`) files are used when `ai_vision.use_committed_reads` is true (the default). Set `CERTPASSLY_USE_COMMITTED_AI_READS=false` or pass `--ignore-committed-ai-reads` so the live provider does the reads instead. A `hook_module` remains supported for other providers. The hook never auto-fills empty owner-correction files.
 
 An AI transcription is accepted only when:
 
@@ -84,7 +86,7 @@ An AI transcription is accepted only when:
 - every PDF text-layer word is still covered (by the AI text plus the already extracted stem and choices)
 - type and key rules pass, and the site v2 schema still accepts the question
 
-Accepted items are exported with `answer.reviewer_needed` set to true. The `ai_vision` provenance (source, confidence, image sha256, transcribed text) is written to `export/ai-vision.json` in raw-exam reports, not to site-file fields the schema forbids. If the AI text is not accepted, the item stays on the review sheet and the AI text is stored as `ai_suggestion` only. `owner_text` and `owner_decision` stay empty.
+Accepted items are exported with `answer.reviewer_needed` set to true. The `ai_vision` provenance (source, provider, model, request time, duration, image sha256, transcribed text, call count) is written to `export/ai-vision.json` in raw-exam reports, not to site-file fields the schema forbids. The API key is never stored in that report. If the AI text is not accepted, the item stays on the review sheet and the AI text is stored as `ai_suggestion` only. `owner_text` and `owner_decision` stay empty.
 
 See `examples/ai-reads.example.json`.
 

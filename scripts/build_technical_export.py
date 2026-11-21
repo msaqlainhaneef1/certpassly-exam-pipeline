@@ -427,6 +427,8 @@ def main(argv=None):
     ap.add_argument('--root', help='Workspace root.')
     ap.add_argument('--corrections', help='Path to owner-corrections.json')
     ap.add_argument('--ai-reads', help='Path to ai-reads.json')
+    ap.add_argument('--ignore-committed-ai-reads', action='store_true',
+                    help='Do not load review/ai-reads.json; call the live provider instead.')
     args = ap.parse_args(argv)
     if args.root:
         paths.set_root(args.root)
@@ -455,14 +457,23 @@ def main(argv=None):
     deny = fidelity.make_deny(fid_cfg) if fid_cfg else None
 
     corrections = OC.load_corrections(args.root, exam, args.corrections)
-    ai_reads = AI.load_reads(args.root, exam, getattr(args, 'ai_reads', None), out_dir=out)
     ocr_cfg = V.load_ocr_config() or {}
+    vision_cfg = AI.vision_config(ocr_cfg)
+    use_committed = bool(vision_cfg.get('use_committed_reads', True))
+    if getattr(args, 'ignore_committed_ai_reads', False):
+        use_committed = False
+    if use_committed:
+        ai_reads = AI.load_reads(args.root, exam, getattr(args, 'ai_reads', None), out_dir=out)
+    else:
+        ai_reads = {}
     retry_cfg = ocr_retry.retry_config(ocr_cfg)
     pdf = O.find_pdf(out)
     retry_logs = []
     owner_records = []
     ai_records = []
     ai_by_key = {}
+    import ai_vision_groq as G
+    ai_budget = G.CallBudget(vision_cfg.get('max_calls_per_run') or 50)
 
     questions = []
     held = []
@@ -547,11 +558,20 @@ def main(argv=None):
             if hold and ocr_retry.is_ocr_hold(hold, gate):
                 read = ai_reads.get(key)
                 if not read:
-                    hook = AI.run_provider(item, (ocr_item or {}).get('images') or [], ocr_cfg)
-                    if isinstance(hook, dict) and AI.is_complete_read(hook):
+                    hook = AI.run_provider(
+                        item, (ocr_item or {}).get('images') or [], ocr_cfg,
+                        out_dir=out, budget=ai_budget)
+                    if isinstance(hook, dict):
                         hook = dict(hook)
                         hook.setdefault('question_key', key)
-                        read = hook
+                        if AI.is_complete_read(hook):
+                            read = hook
+                        else:
+                            # Provider ran but produced no usable text. Keep a report row.
+                            rec = AI.build_record(item, hook, {'ok': False, 'reason': hook.get('skip_reason') or 'no transcription'})
+                            rec['accepted'] = False
+                            ai_records.append(rec)
+                            ai_by_key[key] = dict(hook, verdict={'ok': False, 'reason': rec['reason']})
                 if read:
                     verdict = AI.accept_ai_text(
                         read.get('transcribed_text') or read.get('text') or '',
@@ -673,7 +693,7 @@ def main(argv=None):
     if owner_records:
         OC.write_records(out, exam, owner_records)
     if ai_records:
-        AI.write_report(out, exam, ai_records)
+        AI.write_report(out, exam, ai_records, groq_calls=ai_budget.used)
     print('technical export: %s detected=%s held=%s types=%s file=%s' % (
         exam, len(questions), len(held), by_type, dest))
     return 0

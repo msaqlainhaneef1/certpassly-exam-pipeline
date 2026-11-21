@@ -10,11 +10,40 @@ import fidelity
 from ocr_retry import file_sha256
 
 
+def _env_bool(name, default=None):
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == '':
+        return default
+    return str(raw).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def vision_config(ocr_cfg=None):
     cfg = dict((ocr_cfg or {}).get('ai_vision') or {})
-    cfg.setdefault('enabled', False)
-    cfg.setdefault('provider', 'none')
+    # File defaults stay off. Env can enable a provider in a private runner.
+    if _env_bool('CERTPASSLY_AI_VISION_ENABLED') is not None:
+        cfg['enabled'] = _env_bool('CERTPASSLY_AI_VISION_ENABLED')
+    else:
+        cfg.setdefault('enabled', False)
+    env_provider = (os.environ.get('CERTPASSLY_AI_VISION_PROVIDER') or '').strip()
+    if env_provider:
+        cfg['provider'] = env_provider
+    else:
+        cfg.setdefault('provider', 'none')
+    env_model = (os.environ.get('CERTPASSLY_AI_VISION_MODEL') or '').strip()
+    if env_model:
+        cfg['model'] = env_model
+    cfg.setdefault('model', 'qwen/qwen3.8-27b')
+    cfg.setdefault('temperature', 0)
+    cfg.setdefault('timeout_seconds', 60)
+    cfg.setdefault('max_retries', 2)
+    cfg.setdefault('max_calls_per_run', 50)
+    cfg.setdefault('api_url', 'https://api.groq.com/openai/v1/chat/completions')
     cfg.setdefault('accept_ocr_word_confidence', 90)
+    committed = _env_bool('CERTPASSLY_USE_COMMITTED_AI_READS')
+    if committed is not None:
+        cfg['use_committed_reads'] = committed
+    else:
+        cfg.setdefault('use_committed_reads', True)
     return cfg
 
 
@@ -229,21 +258,36 @@ def build_record(item, read, verdict, now=None):
         'source_path': read.get('_source_path') or '',
         'reason': '' if (verdict or {}).get('ok') else ((verdict or {}).get('reason') or ''),
         'recorded_at': now,
+        'request_time': read.get('request_time') or '',
+        'duration_ms': read.get('duration_ms'),
+        'http_status': read.get('http_status'),
+        'provider': read.get('provider') or read.get('source') or '',
+        'groq_call_index': read.get('groq_call_index'),
+        'skip_reason': read.get('skip_reason') or '',
         'transcribed_text': read.get('transcribed_text') or read.get('text') or '',
     }
 
 
-def write_report(out_dir, exam, records):
+def write_report(out_dir, exam, records, groq_calls=None):
     export_dir = os.path.join(out_dir, 'export')
     os.makedirs(export_dir, exist_ok=True)
     path = os.path.join(export_dir, 'ai-vision.json')
     accepted = sum(1 for r in records if r.get('accepted'))
+    if groq_calls is None:
+        groq_calls = 0
+        for rec in records:
+            if rec.get('groq_call_index'):
+                try:
+                    groq_calls = max(groq_calls, int(rec['groq_call_index']))
+                except (TypeError, ValueError):
+                    pass
     payload = {
         'exam': exam,
         'count': len(records),
         'accepted': accepted,
         'rejected': len(records) - accepted,
-        'note': 'AI vision provenance. This file is a raw-exam report, not a site v2 field.',
+        'groq_calls': groq_calls,
+        'note': 'AI vision provenance. This file is a raw-exam report, not a site v2 field. The API key is never stored here.',
         'items': records,
     }
     with open(path, 'w', encoding='utf-8') as fh:
@@ -252,20 +296,70 @@ def write_report(out_dir, exam, records):
     return path
 
 
-def run_provider(item, images, cfg):
-    """Extension point. Returns None when disabled or no provider is configured.
+def _as_vision_cfg(cfg):
+    if isinstance(cfg, dict) and 'ai_vision' in cfg:
+        return vision_config(cfg)
+    if isinstance(cfg, dict) and ('provider' in cfg or 'model' in cfg or 'enabled' in cfg):
+        return vision_config({'ai_vision': cfg})
+    return vision_config(cfg)
 
-    Actions has no AI key; provider stays 'none' and enabled stays false there.
-    A local or future provider can return a dict with transcribed_text.
+
+def collect_item_image_paths(item, out_dir, ocr_images=None):
+    """Prefer 400 dpi page-region crops, then enhance retries, then source images."""
+    from ocr_retry import _safe_name
+    key = (item or {}).get('question_key') or 'item'
+    names = list((item or {}).get('question_images') or [])
+    names += [fn for fn in ((item or {}).get('answer_images') or []) if fn not in names]
+    if ocr_images:
+        for im in ocr_images:
+            fn = (im or {}).get('file') if isinstance(im, dict) else im
+            if fn and fn not in names:
+                names.append(fn)
+    paths = []
+    seen = set()
+    for fn in names:
+        base = os.path.basename(str(fn))
+        safe = _safe_name(base)
+        cands = []
+        if out_dir:
+            cands.extend([
+                os.path.join(out_dir, 'media', 'page-region', '%s-%s' % (key, safe)),
+                os.path.join(out_dir, 'media', 'page-region', '%s-%s' % (key, base)),
+                os.path.join(out_dir, 'media', 'retry', '%s-%s' % (key, safe)),
+                os.path.join(out_dir, 'media', 'retry', '%s-%s' % (key, base)),
+                os.path.join(out_dir, 'media', 'src', base),
+            ])
+        if os.path.isabs(str(fn)) or os.path.isfile(str(fn)):
+            cands.append(str(fn))
+        for cand in cands:
+            if cand and os.path.isfile(cand) and cand not in seen:
+                paths.append(cand)
+                seen.add(cand)
+                break
+    return paths
+
+
+def run_provider(item, images, cfg, out_dir=None, budget=None):
+    """Run the configured vision provider. Returns None when disabled.
+
+    The default provider is none. Groq is used only when enabled and provider
+    is groq. The API key is read from GROQ_API_KEY and is never logged.
+    A hook_module remains supported for other providers.
     """
-    vcfg = vision_config(cfg if isinstance(cfg, dict) and 'ai_vision' in (cfg or {}) else {'ai_vision': cfg or {}})
-    if isinstance(cfg, dict) and 'provider' in cfg:
-        vcfg = vision_config({'ai_vision': cfg})
+    vcfg = _as_vision_cfg(cfg)
     if not vcfg.get('enabled'):
         return None
     provider = str(vcfg.get('provider') or 'none').strip().lower()
     if provider in ('', 'none', 'off', 'disabled'):
         return None
+    paths = []
+    if images and all(isinstance(x, str) for x in images):
+        paths = [p for p in images if p and os.path.isfile(p)]
+    if not paths:
+        paths = collect_item_image_paths(item, out_dir, images if images and not all(isinstance(x, str) for x in (images or [])) else None)
+    if provider == 'groq':
+        import ai_vision_groq as G
+        return G.transcribe_item(item, paths, vcfg, budget=budget)
     hook = vcfg.get('hook_module')
     if not hook:
         return None
@@ -274,4 +368,4 @@ def run_provider(item, images, cfg):
     fn = getattr(mod, 'transcribe_item', None)
     if not callable(fn):
         return None
-    return fn(item, images, vcfg)
+    return fn(item, paths, vcfg)

@@ -114,6 +114,13 @@
   "ai_vision": {
     "enabled": false,
     "provider": "none",
+    "model": "qwen/qwen3.8-27b",
+    "temperature": 0,
+    "timeout_seconds": 60,
+    "max_retries": 2,
+    "max_calls_per_run": 50,
+    "api_url": "https://api.groq.com/openai/v1/chat/completions",
+    "use_committed_reads": true,
     "accept_ocr_word_confidence": 90
   }
 }
