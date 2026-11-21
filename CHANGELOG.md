@@ -1,33 +1,14 @@
 # Changelog
 
-## Unreleased (local rate-limit Groq 429 handling)
+## 1.3.1 (2026-11-21)
 
-On HTTP 429 the Groq provider waits using Retry-After, x-ratelimit-reset-tokens, or a "try again in Xs" message, capped at 65 seconds and at most two waits per item, then retries. Calls are paced to a 6000 input-tokens-per-minute budget (of Groq's 7000 ITPM). Wait counts are written to `export/ai-vision.json`.
+Merges feat/question-type-builders, feat/staging-type-builders, and feat/groq-ai-vision into main, plus a generic choose-N hold and Groq 429 pacing.
 
-Tests: `tests/test_ai_vision_groq.py` (mock HTTP, no live calls).
+- PDF builders for additional site types (answer-area grids, drop-downs, hotspots, ordering, matching, categorization, drag and drop, scenario and case study). Staging type builders and exam-scoped question keys.
+- Groq AI vision hook (off by default), 400 dpi page-region retry, OCR enhance retry, review sheet, owner corrections, and ligature repair. On HTTP 429 the Groq provider waits (cap 65 seconds, at most two waits per item) and paces calls to a 6000 ITPM budget.
+- If a stem states a choose-N count (which/choose/select plus a number) and the answer key length differs, hold with reason and rule_id answer_count_mismatch. The check is generic and does not depend on the classified type or a named exam.
 
-## Unreleased (local branch feat/groq-ai-vision)
-
-A Groq provider can transcribe items still held after the enhance retry and the 400 dpi page-region retry. It is off by default. A private runner can enable it with environment variables. The default model is `qwen/qwen3.8-27b`, temperature is 0, and images are sent as data URIs with a User-Agent header. The API key is read only from `GROQ_API_KEY` and is never logged or written to reports. A per-run cap (default 50 calls), a timeout, and a small retry limit protect usage. The Qwen model accepts at most 3 images in one request, so more than 3 held crops are stitched into one image. The 400 dpi `crop-*` files are preferred. `CERTPASSLY_USE_COMMITTED_AI_READS=false` or `--ignore-committed-ai-reads` skips committed `review/ai-reads.json` so the live provider does the reads. Acceptance still uses the original dual OCR passes and the PDF text layer. Failures stay on the review sheet with the AI text as a suggestion. Provenance (model, request time, image sha256, call count) is written to `export/ai-vision.json`.
-
-Tests: `tests/test_ai_vision_groq.py` (mock HTTP, no live calls).
-
-
-## Unreleased (local branch feat/page-region-ai-vision)
-
-If the first OCR enhance retry still holds an item, a second scripted pass crops the question region from a 400 dpi render of the PDF page and reruns the same strict gate.
-
-An optional AI vision hook is off by default. Committed `review/ai-reads.json` files are read on the next run. AI text is accepted only when high-confidence OCR words appear in order, PDF text-layer words are covered, and type and key rules pass. Accepted items export with `reviewer_needed` true. Provenance stays in `export/ai-vision.json`. Otherwise the item stays on the review sheet with the AI text as a suggestion.
-
-## Unreleased (local branch feat/ocr-retry-review)
-
-Automatic OCR retry for items held only for OCR quality: re-render the cropped image at about 3x (or raster a PDF page at 300-400 dpi when there is no image), enhance (grayscale, sharpen, contrast), and rerun both fidelity OCR passes. The same strict gate still applies. Settings live in `config/ocr.json` under `retry`. Each attempt is logged in `export/ocr-retry.json`.
-
-Every still-held item is written to `export/review-sheet.json`, `.md` and `.html`, with empty `owner_text` and `owner_decision` fields that are never auto-filled.
-
-A committed `review/owner-corrections.json` is read on the next run. Complete corrections (a filled `owner_decision` plus structured stem, and options or key when needed) are exported as `owner_checked` and still must pass schema and type rules.
-
-Tests: `tests/test_ocr_retry_review.py`.
+Tests: `python3 -m unittest discover -s tests` (234 tests, no live API calls).
 
 ## 1.3.0 (2026-11-15)
 
