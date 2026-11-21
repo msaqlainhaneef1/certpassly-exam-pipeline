@@ -11,6 +11,9 @@ and catalog.csv. Writes:
   export/cannot-convert.json
   export/fidelity.json
   export/fidelity.md
+  export/ocr-retry.json
+  export/review-sheet.json, .md, .html
+  export/owner-checked.json
   questions.json  (minimal technical bank for a later research pass)
 
 Exam header comes from the catalog only. Explanation is omitted. Items with
@@ -28,6 +31,10 @@ import qtypes
 import export_question_v2 as E
 import vision_util as V
 import fidelity
+import ocr_extract as O
+import ocr_retry
+import owner_corrections as OC
+import review_sheet
 
 DEFAULT_DOMAIN = 'Unassigned'
 
@@ -354,7 +361,10 @@ def export_one(item, visual, ocr_item, exam_code, domain, min_conf, fid_cfg=None
         hold['fidelity'] = gate
         if not gate['ok']:
             hold['reason'] = gate['reason'] or hold['reason']
-            return None, hold, result, gate
+            # Keep the built question so a later owner-correction path can
+            # export it after type and schema checks. The caller still treats
+            # a non-None hold as held unless it chooses otherwise.
+            return q, hold, result, gate
         return q, None, result, gate
 
     if q is None:
@@ -386,12 +396,34 @@ def technical_question_record(item, typ, result, ocr_item, answer, held):
     return rec
 
 
+
+def schema_errors_for_question(question, exam_code='EXAM'):
+    """Return schema or importer-rule errors for one site v2 question."""
+    try:
+        import validate_question_v2 as V2
+        schema = V2.load_schema()
+        registry = V2.load_registry()
+        allow = V2.load_allowlist()
+        exam = {
+            'vendor': 'Vendor',
+            'certification': exam_code,
+            'exam_code': exam_code,
+            'name': exam_code,
+            'question_count': 1,
+        }
+        doc = E.wrap_exam(exam, [question])
+        return V2.validate_doc(doc, schema, registry, allow)
+    except Exception as exc:
+        return [str(exc)]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Build a site v2 exam file from a PDF extract (no AI).')
     ap.add_argument('--exam', required=True)
     ap.add_argument('--out-dir', required=True, help='Exam output folder (out/CODE).')
     ap.add_argument('--catalog', help='catalog.csv (defaults to workspace catalog.csv).')
     ap.add_argument('--root', help='Workspace root.')
+    ap.add_argument('--corrections', help='Path to owner-corrections.json')
     args = ap.parse_args(argv)
     if args.root:
         paths.set_root(args.root)
@@ -419,6 +451,13 @@ def main(argv=None):
         fid_cfg = None
     deny = fidelity.make_deny(fid_cfg) if fid_cfg else None
 
+    corrections = OC.load_corrections(args.root, exam, args.corrections)
+    ocr_cfg = V.load_ocr_config() or {}
+    retry_cfg = ocr_retry.retry_config(ocr_cfg)
+    pdf = O.find_pdf(out)
+    retry_logs = []
+    owner_records = []
+
     questions = []
     held = []
     bank_qs = []
@@ -428,7 +467,50 @@ def main(argv=None):
         item = split[key]
         vis = visual.get(key)
         ocr_item = ocr_items.get(key) or {}
+        correction = corrections.get(key)
+        owner_applied = False
+        if correction:
+            item = OC.apply_correction(item, correction)
+            split[key] = item
+            owner_applied = True
         q, hold, result, gate = export_one(item, vis, ocr_item, exam, domain, min_conf, fid_cfg=fid_cfg, deny=deny)
+        if owner_applied:
+            rec = OC.build_record(item, correction, out)
+            if q is not None and (hold is None or OC.only_ocr_or_coverage_reasons(hold, gate)):
+                marked = OC.mark_question(q, rec)
+                errs = schema_errors_for_question(marked, exam)
+                if errs:
+                    owner_records.append(dict(rec, owner_checked=False,
+                                              rejected_reason='; '.join(errs)))
+                    if not hold:
+                        hold = {'question_key': key, 'reason': '; '.join(errs)}
+                    else:
+                        hold = dict(hold, reason=(hold.get('reason') or '') + '; schema: ' + '; '.join(errs))
+                else:
+                    q = marked
+                    hold = None
+                    owner_records.append(rec)
+            else:
+                owner_records.append(dict(rec, owner_checked=False,
+                                          rejected_reason=(hold or {}).get('reason') or 'type or schema failed'))
+        elif hold and ocr_retry.is_ocr_hold(hold, gate) and retry_cfg.get('enabled', True):
+            new_ocr, retry_log = ocr_retry.retry_item(item, ocr_item, out, pdf, ocr_cfg)
+            q2, hold2, result2, gate2 = export_one(item, vis, new_ocr, exam, domain, min_conf, fid_cfg=fid_cfg, deny=deny)
+            if hold2 is None and q2 is not None:
+                retry_log['outcome'] = 'recovered'
+                retry_log['gate_ok'] = True
+                q, hold, result, gate = q2, hold2, result2, gate2
+                ocr_item = new_ocr
+                ocr_items[key] = new_ocr
+            else:
+                retry_log['outcome'] = 'still_held'
+                retry_log['gate_ok'] = False
+                retry_log['after_reason'] = (hold2 or {}).get('reason') or ((gate2 or {}).get('reason') or '')
+                if gate2:
+                    gate = gate2
+                    hold = hold2 or hold
+                    result = result2 or result
+            retry_logs.append(retry_log)
         fid_row = {
             'question_key': key,
             'status': 'exported' if q and not hold else 'held',
@@ -443,6 +525,8 @@ def main(argv=None):
             fid_row.update({k: gate.get(k) for k in (
                 'missing_words', 'extra_words', 'ocr_overall_confidence',
                 'ocr_agree', 'type_rules')})
+        if owner_applied and q and not hold:
+            fid_row['owner_checked'] = True
         if hold:
             if not fid_row['reason']:
                 fid_row['reason'] = hold.get('reason') or ''
@@ -507,6 +591,11 @@ def main(argv=None):
         fh.write('\n')
     if fid_cfg and fid_cfg.get('enabled', True):
         fidelity.write_reports(out, exam, fid_rows)
+    if retry_logs:
+        ocr_retry.write_retry_log(out, retry_logs, exam=exam)
+    review_sheet.write_review_sheet(out, exam, split, held, ocr_items)
+    if owner_records:
+        OC.write_records(out, exam, owner_records)
     print('technical export: %s detected=%s held=%s types=%s file=%s' % (
         exam, len(questions), len(held), by_type, dest))
     return 0

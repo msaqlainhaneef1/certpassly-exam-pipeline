@@ -86,5 +86,18 @@
         "preprocess": "threshold"
       }
     ]
+  },
+  "retry": {
+    "enabled": true,
+    "dpi": 350,
+    "scale": 3,
+    "grayscale": true,
+    "sharpen": true,
+    "contrast": 1.5,
+    "clahe": true,
+    "brightness": 0,
+    "binarize": false,
+    "prefer_pdf_raster": true,
+    "pdf_enhance_scale": 1
   }
 }
